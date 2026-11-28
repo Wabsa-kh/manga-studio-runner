@@ -2,12 +2,16 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import configparser
+from email import policy
+from email.parser import BytesParser
 import hashlib
 import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlencode
+from uuid import uuid4
 
 import requests
 
@@ -55,14 +59,55 @@ def entries(client, query):
         args["pageToken"] = page["nextPageToken"]
 
 
-def metadata(client, identifier):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+",identifier):
+def batch_files(client, method, identifiers):
+    """Batch only the exact item IDs already selected by the Trash preview."""
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+",name) for name in identifiers):
         raise ValueError("Unexpected Drive object ID.")
-    response=call(client,"GET",f"{API}/{identifier}",params={"fields":FIELDS},timeout=20)
-    if response.status_code == 404:
-        return {}
-    response.raise_for_status()
-    return response.json()
+    pending=dict(enumerate(identifiers))
+    results={}
+    for delay in (0,4,12,25):
+        if delay:
+            time.sleep(delay)
+        boundary="studio_"+uuid4().hex
+        lines=[]
+        for index,identifier in pending.items():
+            path=f"/drive/v3/files/{identifier}"
+            if method=="GET":
+                path+="?"+urlencode({"fields":FIELDS})
+            lines.extend([f"--{boundary}","Content-Type: application/http",f"Content-ID: <{index}>",
+                          "",f"{method} {path} HTTP/1.1","",""])
+        lines.append(f"--{boundary}--")
+        response=call(client,"POST","https://www.googleapis.com/batch/drive/v3",
+            headers={"Content-Type":f"multipart/mixed; boundary={boundary}"},data="\r\n".join(lines),timeout=60)
+        response.raise_for_status()
+        mime=("Content-Type: "+response.headers["Content-Type"]+"\r\n\r\n").encode("ascii")+response.content
+        decoded=BytesParser(policy=policy.default).parsebytes(mime)
+        returned=set()
+        for part in decoded.iter_parts():
+            match=re.fullmatch(r"<response-([0-9]+)>",part["Content-ID"] or "")
+            if not match or int(match[1]) not in pending or int(match[1]) in returned:
+                raise ValueError("Drive returned an unexpected batch receipt.")
+            index=int(match[1])
+            returned.add(index)
+            inner=part.get_payload(decode=True)
+            headers,_,body=inner.partition(b"\r\n\r\n")
+            if not body:
+                headers,_,body=inner.partition(b"\n\n")
+            status=int(headers.splitlines()[0].split()[1])
+            if status in (403,429,500,502,503,504):
+                continue
+            if status==404 or (method=="DELETE" and status==204):
+                results[index]={}
+            elif method=="GET" and status==200:
+                results[index]=json.loads(body)
+            else:
+                raise ValueError(f"Drive returned HTTP {status} for a batch item.")
+        if returned!=pending.keys():
+            raise ValueError("Drive did not confirm the entire batch.")
+        pending={index:value for index,value in pending.items() if index not in results}
+        if not pending:
+            return [results[index] for index in range(len(identifiers))]
+    raise ValueError("Drive throttled the batch repeatedly. Preview again before retrying.")
 
 
 def studio_account(settings, folder):
@@ -110,19 +155,22 @@ def candidate_rows(client):
 
 def purge(client, rows):
     count=0
-    for row in rows:
-        current=metadata(client,row["id"])
-        if not current:
-            continue
-        if (current.get('name')!=row['name'] or current.get('parents')!=[row['parent']]
-                or not current.get('trashed') or not current.get('explicitlyTrashed')
-                or not current.get('ownedByMe') or not current.get('capabilities',{}).get('canDelete')):
-            raise ValueError("Drive Trash changed during cleanup. Preview again.")
-        response=call(client,"DELETE",f"{API}/{row['id']}",timeout=25)
-        if response.status_code not in (204,404):
-            response.raise_for_status()
-            raise ValueError("Drive did not confirm deletion.")
-        count+=1
+    for offset in range(0,len(rows),15):
+        batch=rows[offset:offset+15]
+        verified=[]
+        for row,current in zip(batch,batch_files(client,"GET",[row["id"] for row in batch])):
+            if not current:
+                continue
+            if (current.get('id')!=row['id'] or current.get('name')!=row['name']
+                    or current.get('parents')!=[row['parent']] or not current.get('trashed')
+                    or not current.get('explicitlyTrashed') or not current.get('ownedByMe')
+                    or not current.get('capabilities',{}).get('canDelete')):
+                raise ValueError("Drive Trash changed during cleanup. Preview again.")
+            verified.append(row['id'])
+        if verified:
+            batch_files(client,"DELETE",verified)
+            count+=len(verified)
+            print(f"Confirmed {count} of {len(rows)} Trash files removed.",flush=True)
     return count
 
 
@@ -154,6 +202,8 @@ def main():
     except requests.HTTPError as error:
         reason=provider_reason(error.response) or "request rejected"
         raise SystemExit(f"Google Drive HTTP {error.response.status_code} ({reason}). Preview again before retrying.") from None
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
 
 
 if __name__=="__main__":
