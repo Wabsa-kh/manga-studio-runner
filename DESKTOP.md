@@ -38,6 +38,10 @@ The writer and renderer follow one story sequence across part boundaries. In the
 
 Choose **Individual parts and full manga** or **Full manga only** in the intake form or in **Project settings**. Full-only releases assemble internal chunks for the worker and upload one long video. Cleanup removes the internal chunks. You can edit part lengths and messages for upcoming parts. A part upload already in the queue locks the release format. Turn off automatic cleanup to review the full upload first, then use **Clean up now**. **Finalize or retry** resumes finalization before the next scheduled run.
 
+Use **Enable 4× upscale** or **Turn off 4× upscale** on a project's page. The setting applies to unfinished work. Finished renders and the inputs for already queued parts are preserved.
+
+Preview Studio Trash on registered secondary Drives with `python drive_trash.py 2 3 4`. To permanently clear one reviewed plan, run `python drive_trash.py SLOT --apply PLAN` with the plan code from that Drive's preview. This only targets already-trashed, content-addressed files in the Studio's working folders and rechecks file ownership and location before deletion.
+
 The executable uses the project’s existing Python and Node.js setup. To rebuild it from source on Windows, run the Framework compiler with `/target:winexe "/out:Manga Studio.exe" /win32icon:MangaStudio.ico /reference:System.Windows.Forms.dll MangaStudioLauncher.cs`. Keep the executable in the project folder.
 
 ## Local production mode

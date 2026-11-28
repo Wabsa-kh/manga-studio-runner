@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import base64
+import configparser
 import gzip
 import hashlib
 import json
@@ -97,23 +98,45 @@ class DriveQueue:
         path = directory / "drive.conf"
         path.write_text(drive_config, encoding="utf-8")
         path.chmod(0o600)
+        self.config = path
+        self.remote = remote.removesuffix(":")
         self.command = [str(executable), "--config", str(path)]
         if not remote.endswith(":"):raise ValueError("A bare Drive remote is required for the hosted queue.")
         self.target = remote + OBJECT
 
     def run(self, *args, absent_ok=False):
-        try:
-            proc = subprocess.run([*self.command, *map(str,args), "--retries", "2",
-                                   "--contimeout", "15s", "--timeout", "30s"],
-                                  capture_output=True, timeout=90)
-        except subprocess.TimeoutExpired:
-            raise CheckpointUnavailable("Hosted queue Drive transfer timed out.") from None
-        if proc.returncode:
+        for attempt in range(2):
+            try:
+                proc = subprocess.run([*self.command, *map(str,args), "--retries", "2",
+                                       "--contimeout", "15s", "--timeout", "30s"],
+                                      capture_output=True, timeout=90)
+            except subprocess.TimeoutExpired:
+                raise CheckpointUnavailable("Hosted queue Drive transfer timed out.") from None
             error = proc.stderr.decode(errors="replace").lower()
+            if (attempt==0 and proc.returncode and "401" in error
+                    and "invalid authentication credentials" in error and self.refresh_access_token()):
+                continue
+            break
+        if proc.returncode:
             if absent_ok and ("not found" in error or "doesn't exist" in error):
                 return None
             raise CheckpointUnavailable("Hosted queue Drive transfer could not be verified.")
         return proc.stdout
+
+    def refresh_access_token(self):
+        config=configparser.ConfigParser(interpolation=None)
+        try:
+            config.read(self.config,encoding="utf-8")
+            token=json.loads(config[self.remote]["token"])
+            if not token.get("refresh_token"):
+                return False
+            token["expiry"]="2000-01-01T00:00:00Z"
+            config[self.remote]["token"]=json.dumps(token)
+            with self.config.open("w",encoding="utf-8") as file:
+                config.write(file)
+        except (KeyError, OSError, ValueError, configparser.Error):
+            return False
+        return True
 
     def save(self, encrypted, initial=False):
         self.run("copyto", encrypted, self.target, "--checksum",

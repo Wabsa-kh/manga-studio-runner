@@ -513,6 +513,13 @@ function renderProjectWorkspace(){
   project.upscaling?(project.upscale_model==='animevideo-v3-4x'?'AnimeVideo v3 · 4× upscale':'Upscaling enabled'):
    'Original pages · No upscale'].join(' · ');
  const controls=$('project-actions');controls.replaceChildren();
+ if(reportOnly&&(!project.finalization||['Waiting for final parts','Ready to finalize'].includes(project.finalization))){
+  const upscale=document.createElement('button');
+  upscale.type='button';
+  upscale.textContent=project.upscaling?'Turn off 4× upscale':'Enable 4× upscale';
+  upscale.onclick=()=>control('/api/project-upscale',{id:project.id,upscaling:!project.upscaling});
+  controls.append(upscale);
+ }
  const toggle=document.createElement('button');
  const next=state==='archived'?'paused':state==='paused'?'active':'paused';
  toggle.textContent=state==='archived'?'Restore':state==='paused'?'Resume project':'Pause project';
