@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manga Studio VNext</title>
+<style>
+:root{color-scheme:dark;--bg:#121418;--panel:#1b1e24;--line:#343945;--text:#eff1f7;--muted:#adb5c7;--accent:#9ee6d0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px "Geist","Segoe UI",sans-serif}
+header,main{max-width:1260px;margin:auto;padding:26px}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}h1{margin:0;font-size:27px;letter-spacing:-.04em}h2{margin:0 0 14px;font-size:16px}h3{margin:0 0 10px;font-size:14px}
+#connection,.muted,small{color:var(--muted)}main{display:grid;grid-template-columns:minmax(280px,330px) minmax(0,1fr);gap:18px}
+section{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:18px;margin-bottom:14px}
+label{display:block;font-size:13px;margin:0 0 12px;color:var(--muted)}input,select,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:8px 10px;color:var(--text);background:var(--bg)}
+input,select{width:100%;margin-top:5px}button{cursor:pointer}button.primary{background:var(--accent);color:#09241c;border-color:var(--accent);font-weight:650}button:disabled{opacity:.55}
+.row{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.row small{display:block;margin-top:4px}.state{color:var(--accent);font-size:12px}.detail{margin-top:6px;color:var(--muted);font:12px "IBM Plex Mono",monospace}
+#feedback{padding-top:8px}.scroll{max-height:315px;overflow:auto} [hidden]{display:none!important}
+@media(max-width:760px){main{display:block;padding:14px}header{padding:16px}}
+</style>
+<header><h1>Manga Studio VNext</h1><span id="connection" role="status">ConnectingÃ¢â‚¬Â¦</span></header>
+<main>
+<div>
+<section><h2>Add resource</h2>
+<form id="register">
+<label>Display name<input name="name" required placeholder="Drive 2"></label>
+<label>Type<select name="kind"><option value="drive">Google Drive via rclone</option><option value="colab">Google Colab</option><option value="api">Model API key</option></select></label>
+<label>Credential file path<input name="reference" required placeholder="D:\private\rclone.conf"></label>
+<div id="drive"><label>rclone remote<input name="remote" placeholder="gdrive:"></label></div>
+<div id="api" hidden>
+<label>Provider<select name="provider"><option value="google">Gemini</option><option value="nim">NVIDIA NIM</option><option value="openrouter">OpenRouter</option></select></label>
+<label>Quota group<input name="quota_group" placeholder="Google Cloud project number"></label>
+</div>
+<button class="primary">Add and check</button><div id="feedback" role="status" class="muted"></div>
+</form></section>
+<section><h2>Render a prepared part</h2>
+<form id="render"><label>Frozen render manifest<input name="manifest" required placeholder="D:\manga\part.json"></label>
+<label>Archive destination<select id="archive-resource" name="archive_resource"><option value="">Keep local</option></select></label>
+<button class="primary">Queue render</button><div id="render-result" role="status" class="muted"></div></form></section>
+<section><h2>Workers</h2><div id="workers"></div></section>
+</div>
+<div>
+<section><h2>Resource status</h2><div id="resources"></div></section>
+<section><h2>Imported production checkpoint</h2><div id="legacy"></div></section>
+<section><h2>Task queue</h2><div id="tasks" class="scroll"></div></section>
+<section><h2>Activity log</h2><div id="events" class="scroll"></div></section>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id), form=$('register');
+const token='__FORM_TOKEN__';
+const clock=sec=>new Date(sec*1000).toLocaleTimeString();
+const words=s=>String(s).replaceAll('_',' ');
+function row(parent,title,line,side,detail){
+ const box=document.createElement('div');box.className='row';
+ const content=document.createElement('div'),name=document.createElement('strong'),label=document.createElement('small');
+ name.textContent=title;label.textContent=line;content.append(name,label);
+ if(detail){const d=document.createElement('div');d.className='detail';d.textContent=detail;content.append(d);}
+ box.append(content);
+ if(side instanceof Node)box.append(side);else if(side){const tag=document.createElement('span');tag.className='state';tag.textContent=side;box.append(tag);}
+ parent.append(box);
+}
+function fill(id,items,empty,draw){
+ const parent=$(id);parent.replaceChildren();
+ if(!items.length){const text=document.createElement('small');text.textContent=empty;parent.append(text);}
+ items.forEach(item=>draw(parent,item));
+}
+function detail(raw){
+ if(!raw)return '';
+ const value=JSON.parse(raw);
+ return Object.entries(value).map(([k,v])=>{
+  if(['free','total','used','trashed'].includes(k)&&typeof v==='number')return words(k)+' '+(v/1073741824).toFixed(2)+' GiB';
+  if(k==='path')return 'local file '+v;
+  return words(k)+' '+v;
+ }).join(' Ã‚Â· ');
+}
+async function post(path,data){
+ const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Form-Token':token},body:JSON.stringify(data)});
+ const json=await res.json();if(!res.ok)throw new Error(json.error);return json;
+}
+form.kind.addEventListener('change',()=>{
+ $('drive').hidden=form.kind.value!=='drive';$('api').hidden=form.kind.value!=='api';
+ form.reference.placeholder=({drive:'D:\\private\\rclone.conf',colab:'D:\\private\\colab-adc.json',api:'D:\\private\\model-key.txt'})[form.kind.value];
+});
+form.addEventListener('submit',async e=>{
+ e.preventDefault();const button=form.querySelector('button');button.disabled=true;
+ try{await post('/api/resources',Object.fromEntries(new FormData(form)));$('feedback').textContent='Resource added. Check queued.';form.name.value='';form.reference.value='';await refresh();}
+ catch(err){$('feedback').textContent=err.message;}
+ finally{button.disabled=false;}
+});
+$('render').addEventListener('submit',async e=>{
+ e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;
+ try{const r=await post('/api/render',Object.fromEntries(new FormData(form)));$('render-result').textContent='Queued Ã‚Â· assembly '+r.task.slice(0,8);await refresh();}
+ catch(err){$('render-result').textContent=err.message;}finally{button.disabled=false;}
+});
+let refreshing=false;
+async function refresh(){
+ if(refreshing)return;refreshing=true;
+ try{
+  const res=await fetch('/api/status');if(!res.ok)throw new Error();
+  const s=await res.json();$('connection').textContent='Live Ã‚Â· '+new Date().toLocaleTimeString();
+  fill('workers',s.workers,'No workers have checked in.',(p,w)=>row(p,w.id,'Last heartbeat '+clock(w.heartbeat),Date.now()/1000-w.heartbeat<130?'Online':'Offline'));
+  const destination=$('archive-resource'),previous=destination.value;
+  destination.replaceChildren(new Option('Keep local',''));
+  s.resources.filter(r=>r.kind==='drive'&&r.enabled).forEach(r=>destination.add(new Option(r.name,r.id)));
+  if([...destination.options].some(o=>o.value===previous))destination.value=previous;
+  fill('resources',s.resources,'Add a Drive, Colab profile, or API credential.',(p,r)=>{
+   const b=document.createElement('button');b.textContent='Check';
+   b.onclick=async()=>{try{b.disabled=true;await post('/api/check',{resource:r.id});await refresh();}catch(e){$('feedback').textContent=e.message;}finally{b.disabled=false;}};
+   row(p,r.name,words(r.kind)+' Ã‚Â· '+words(r.status)+(r.checked_at?' Ã‚Â· '+clock(r.checked_at):''),b,detail(r.observed));
+  });
+  const legacy=s.legacy_checkpoint;
+  fill('legacy',legacy?.books||[],'No production checkpoint imported.',(p,b)=>{
+   const d=[['originals',b.pages],['page records',b.evidence_records],['scripts',b.scripts],['4Ãƒâ€” pages',b.upscaled],['audio parts',b.narration],['videos',b.videos]].map(([name,count])=>name+' '+(count||0)).join(' Ã‚Â· ');
+   row(p,b.title,'Saved '+new Date(legacy.captured_at*1000).toLocaleString()+' Ã‚Â· Chapters '+b.downloaded_chapters+'/'+(b.expected_chapters??'?'),words(b.state),d);
+  });
+  fill('tasks',s.tasks,'No tasks queued.',(p,t)=>row(p,words(t.kind)+(t.resource?' Ã‚Â· '+t.resource:''),[t.worker,t.attempts+' attempts',t.progress?.percent!==undefined?Math.floor(t.progress.percent)+'% rendered':'',t.blocked_by?t.blocked_by+' prerequisites pending':'',clock(t.updated_at)].filter(Boolean).join(' Ã‚Â· '),words(t.state),detail(t.output)));
+  fill('events',s.events,'No activity recorded.',(p,e)=>row(p,words(e.action),clock(e.time)+(e.task_id?' Ã‚Â· '+e.task_id.slice(0,8):''),'',detail(e.detail)));
+ }catch(e){$('connection').textContent='Dashboard disconnected';}
+ finally{refreshing=false;}
+}
+refresh();setInterval(refresh,3000);
+</script>
+</html>

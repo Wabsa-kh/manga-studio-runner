@@ -1,0 +1,8 @@
+name = "manga-vnext-control"
+main = "cloud/worker.mjs"
+compatibility_date = "2026-11-22"
+workers_dev = true
+[[d1_databases]]
+binding = "DB"
+database_name = "manga-vnext-control"
+database_id = "00000000-0000-0000-0000-000000000000"

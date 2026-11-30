@@ -1,0 +1,91 @@
+name: VNext cloud workers
+on:
+  workflow_dispatch:
+    inputs:
+      check_resources:
+        description: Check registered accounts
+        type: boolean
+        default: false
+      reader_slots:
+        description: Concurrent GitHub reader workers
+        type: choice
+        options: ['2', '4']
+        default: '2'
+  schedule:
+    - cron: '13,43 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: vnext-cloud-workers
+  cancel-in-progress: false
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ fromJSON(inputs.reader_slots == '4' && '[1,2,3,4]' || '[1,2]') }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: Wabsa-kh/manga-studio
+          ref: 2dfab892457e667e3f9f98f16a6c3a8558e5f8db
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install reader and Drive client
+        run: |
+          python -m pip install --disable-pip-version-check --retries 2 -r legacy/manga_bot/requirements.txt
+          python legacy/scripts/install_media.py rclone
+      - name: Process leased cloud tasks
+        env:
+          STUDIO_URL: ${{ vars.STUDIO_URL }}
+          STUDIO_WORKER_TOKEN: ${{ secrets.STUDIO_WORKER_TOKEN }}
+          STUDIO_OPERATOR_PASSWORD: ${{ inputs.check_resources && matrix.slot == 1 && secrets.STUDIO_OPERATOR_PASSWORD || '' }}
+          STUDIO_PROBE: ${{ inputs.check_resources && matrix.slot == 1 }}
+          STUDIO_SLOT: ${{ matrix.slot }}
+          MODEL_CREDENTIALS_JSON: ${{ secrets.MODEL_CREDENTIALS_JSON }}
+          MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
+          MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}
+          MANGA_RCLONE_CONFIG_3: ${{ secrets.MANGA_RCLONE_CONFIG_3 }}
+          MANGA_RCLONE_CONFIG_4: ${{ secrets.MANGA_RCLONE_CONFIG_4 }}
+          MANGA_DRIVE_REMOTE_2: ${{ vars.MANGA_DRIVE_REMOTE_2 }}
+          MANGA_DRIVE_REMOTE_3: ${{ vars.MANGA_DRIVE_REMOTE_3 }}
+          MANGA_DRIVE_REMOTE_4: ${{ vars.MANGA_DRIVE_REMOTE_4 }}
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+          COLAB_ADC_JSON_2: ${{ secrets.COLAB_ADC_JSON_2 }}
+          COLAB_ADC_JSON_3: ${{ secrets.COLAB_ADC_JSON_3 }}
+          COLAB_ADC_JSON_4: ${{ secrets.COLAB_ADC_JSON_4 }}
+          PYTHONPATH: ${{ github.workspace }}/legacy
+        run: |
+          if [ "$STUDIO_SLOT" = "1" ]; then
+            python -u cloud_production.py || echo "Production reconciliation needs review. Existing tasks remain available."
+          fi
+          python -u cloud_runner.py
+
+  continue:
+    needs: worker
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check requests
+      - name: Dispatch stages with ready work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUDIO_URL: ${{ vars.STUDIO_URL }}
+          STUDIO_WORKER_TOKEN: ${{ secrets.STUDIO_WORKER_TOKEN }}
+        run: python -u cloud_continue.py

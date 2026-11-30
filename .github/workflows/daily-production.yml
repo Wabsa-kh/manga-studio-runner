@@ -1,0 +1,146 @@
+name: Manga Studio daily production
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      checkpoint_check:
+        description: Verify the private production checkpoint without writing anything
+        type: boolean
+        default: false
+      continuation:
+        description: Internal follow-up for a run that reached its time limit
+        type: boolean
+        default: false
+      supabase_trial:
+        description: Copy the checkpoint into the isolated Supabase trial and measure its size
+        type: boolean
+        default: false
+      queue_command:
+        description: Optional dashboard queue command in JSON
+        type: string
+        default: ''
+      control_only:
+        description: Apply the command and save without processing jobs
+        type: boolean
+        default: false
+      storage_audit:
+        description: Refresh Drive capacity and cleanup eligibility
+        type: boolean
+        default: false
+      verification_run:
+        description: End the verification run after 8 minutes of production
+        type: boolean
+        default: false
+      production_minutes:
+        description: Minutes to accept new work (20–300). Active video work can get up to 30 extra minutes.
+        type: number
+        default: 40
+      render_backend:
+        description: Where to render the video clips
+        type: choice
+        options: [colab, github]
+        default: github
+permissions:
+  contents: read
+concurrency:
+  group: ${{ inputs.supabase_trial && 'studio-hosted-supabase-trial' || 'studio-hosted-single-owner' }}
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.event_name != 'schedule' || vars.STUDIO_RUN_SCHEDULE == '1'
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: Wabsa-kh/manga-studio
+          ref: 2dfab892457e667e3f9f98f16a6c3a8558e5f8db
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install production tools
+        if: '!inputs.supabase_trial'
+        run: |
+          python -m pip install --disable-pip-version-check --retries 2 -r legacy/manga_bot/requirements.txt cryptography google-colab-cli==0.8.0
+          if [ "$STUDIO_CHECKPOINT_CHECK" = '1' ]; then
+            python legacy/scripts/install_media.py rclone
+          else
+            python legacy/scripts/install_media.py ffmpeg rclone
+          fi
+        env:
+          STUDIO_CHECKPOINT_CHECK: ${{ inputs.checkpoint_check && '1' || '0' }}
+      - name: Install trial database driver
+        if: inputs.supabase_trial
+        run: |
+          python -m pip install --disable-pip-version-check 'psycopg[binary]' cryptography requests
+          python legacy/scripts/install_media.py rclone
+      - name: Restore, produce, checkpoint and report
+        id: studio
+        env:
+          STUDIO_HOSTED_BACKUP_KEY: ${{ secrets.STUDIO_HOSTED_BACKUP_KEY }}
+          STUDIO_OPERATOR_PASSWORD: ${{ secrets.STUDIO_OPERATOR_PASSWORD }}
+          STUDIO_WORKER_TOKEN: ${{ secrets.STUDIO_WORKER_TOKEN }}
+          MODEL_CREDENTIALS_JSON: ${{ secrets.MODEL_CREDENTIALS_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_CHANNEL_ID: ${{ vars.YOUTUBE_CHANNEL_ID }}
+          MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
+          MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}
+          MANGA_RCLONE_CONFIG_3: ${{ secrets.MANGA_RCLONE_CONFIG_3 }}
+          MANGA_RCLONE_CONFIG_4: ${{ secrets.MANGA_RCLONE_CONFIG_4 }}
+          MANGA_DRIVE_REMOTE_2: ${{ vars.MANGA_DRIVE_REMOTE_2 }}
+          MANGA_DRIVE_REMOTE_3: ${{ vars.MANGA_DRIVE_REMOTE_3 }}
+          MANGA_DRIVE_REMOTE_4: ${{ vars.MANGA_DRIVE_REMOTE_4 }}
+          COLAB_ADC_JSON_2: ${{ secrets.COLAB_ADC_JSON_2 }}
+          COLAB_ADC_JSON_3: ${{ secrets.COLAB_ADC_JSON_3 }}
+          COLAB_ADC_JSON_4: ${{ secrets.COLAB_ADC_JSON_4 }}
+          MANGA_RCLONE_CONFIG_5: ${{ secrets.MANGA_RCLONE_CONFIG_5 }}
+          MANGA_DRIVE_REMOTE_5: ${{ vars.MANGA_DRIVE_REMOTE_5 }}
+          COLAB_ADC_JSON_5: ${{ secrets.COLAB_ADC_JSON_5 }}
+          MANGA_RCLONE_CONFIG_6: ${{ secrets.MANGA_RCLONE_CONFIG_6 }}
+          MANGA_DRIVE_REMOTE_6: ${{ vars.MANGA_DRIVE_REMOTE_6 }}
+          COLAB_ADC_JSON_6: ${{ secrets.COLAB_ADC_JSON_6 }}
+          MANGA_RCLONE_CONFIG_7: ${{ secrets.MANGA_RCLONE_CONFIG_7 }}
+          MANGA_DRIVE_REMOTE_7: ${{ vars.MANGA_DRIVE_REMOTE_7 }}
+          COLAB_ADC_JSON_7: ${{ secrets.COLAB_ADC_JSON_7 }}
+          MANGA_RCLONE_CONFIG_8: ${{ secrets.MANGA_RCLONE_CONFIG_8 }}
+          MANGA_DRIVE_REMOTE_8: ${{ vars.MANGA_DRIVE_REMOTE_8 }}
+          COLAB_ADC_JSON_8: ${{ secrets.COLAB_ADC_JSON_8 }}
+          PYTHONPATH: ${{ github.workspace }}/legacy
+          STUDIO_WINDOW: ${{ inputs.verification_run && '8' || (inputs.production_minutes || '40') }}
+          STUDIO_CONTINUATION: ${{ inputs.continuation && '1' || '0' }}
+          STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
+          STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
+          STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit) && '1' || '0' }}
+          STUDIO_AUTO_TRASH: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          STUDIO_LEGACY_RETENTION_UNREAD: ${{ vars.STUDIO_LEGACY_RETENTION_UNREAD }}
+          STUDIO_TRIAL_DATABASE_URL: ${{ inputs.supabase_trial && secrets.STUDIO_TRIAL_DATABASE_URL || '' }}
+          STUDIO_SUPABASE_TRIAL: ${{ inputs.supabase_trial && '1' || '0' }}
+          STUDIO_CHECKPOINT_CHECK: ${{ inputs.checkpoint_check && '1' || '0' }}
+        run: python -u public_ci.py hosted_job.py --minutes "$STUDIO_WINDOW"
+      - name: Continue work after the verified checkpoint
+        if: steps.studio.outputs.continue == 'true' && !inputs.continuation && !inputs.verification_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUDIO_WINDOW: ${{ inputs.production_minutes || '40' }}
+          STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
+        run: |
+          set -euo pipefail
+          queued="$(gh run list --workflow daily-production.yml --repo "$GITHUB_REPOSITORY" --limit 8 --json status --jq '[.[] | select(.status == "pending" or .status == "queued" or .status == "waiting")] | length')"
+          if [[ "$queued" == "0" ]]; then
+            gh workflow run daily-production.yml --repo "$GITHUB_REPOSITORY" --ref main -f continuation=true \
+              -f production_minutes="$STUDIO_WINDOW" -f render_backend="$STUDIO_RENDER_BACKEND"
+          else
+            echo "A pending Studio run already owns the next slot."
+          fi

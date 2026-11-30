@@ -1,0 +1,829 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manga Studio</title>
+<style>
+:root{color-scheme:light;--page:#edf0eb;--surface:#fff;--ink:#17241d;--muted:#52675b;--line:#dce6dd;--accent:#14734b;--accent-ink:#105238;--tint:#e4f2e8;--soft:#f6f8f5;--good:#126a45;--radius:22px;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;background:var(--page);color:var(--ink);min-width:300px;max-width:1580px;display:grid;grid-template-columns:214px minmax(0,1fr);gap:18px;padding:18px}
+a{color:var(--accent-ink);font-weight:600;text-decoration:none}
+a:hover{text-decoration:underline}
+button,input,select{font:inherit}
+button{background:var(--soft);color:var(--ink);border:1px solid var(--line);cursor:pointer;padding:7px 13px;border-radius:10px;font-weight:600;min-height:36px}
+button:hover{border-color:var(--muted)}
+button:disabled{opacity:.46;cursor:default}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.primary{background:var(--accent);color:var(--surface);border-color:transparent}
+.workspace{min-width:0}
+.sidebar{position:sticky;top:18px;align-self:start;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:17px 13px;min-height:calc(100vh - 36px)}
+header{position:sticky;top:18px;z-index:2;background:var(--surface);border:1px solid var(--line);border-radius:18px}
+.topbar{padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.search{margin:0;flex:1;max-width:430px}
+.search input{margin:0}
+.brand{display:flex;align-items:center;gap:10px;font-weight:750;white-space:nowrap;letter-spacing:-.025em}
+.mark{display:grid;place-items:center;width:32px;height:32px;background:var(--accent);color:var(--surface);border-radius:10px;font-size:16px;font-weight:800}
+.nav{display:grid;gap:5px;margin-top:24px}
+.nav button{background:none;border-color:transparent;color:var(--muted);min-height:39px;text-align:left}
+.nav button[aria-current=page]{background:var(--tint);color:var(--accent-ink)}
+.header-actions{display:flex;gap:8px}
+main{margin:0 auto;padding:18px 0}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.04;letter-spacing:-.048em;font-weight:760}
+h2{font-size:19px;letter-spacing:-.027em;line-height:1.2}
+h3{font-size:16px;letter-spacing:-.015em}
+.note,small{color:var(--muted)}
+.stack>*+*{margin-top:16px}
+.view-title{margin-bottom:19px}
+.view-title p{margin-top:8px}
+.hero{padding:24px 25px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px}
+.hero p{margin-top:9px}
+#active-project{margin-top:13px}
+.hero-status{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:9px 13px;font-size:13px}
+.hero-status a{display:block;margin-top:3px}
+.cards{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
+section.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;min-width:0}
+.panel h2,.panel h3{margin-bottom:12px}
+.panel h2+small{display:block;margin:-5px 0 10px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:13px 15px}
+.kpi strong{display:block;font-size:27px;line-height:1.1;letter-spacing:-.05em}
+.kpi small{display:block;margin-top:5px}
+.kpi:first-child{background:linear-gradient(125deg,#113f2b,#1a7951);color:white;border-color:#1a6747}
+.kpi:first-child small{color:#e0f2e7}
+.row{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.row:first-child{border-top:0}
+.row small{display:block;margin-top:3px}
+.row button,.row a+button{margin:6px 5px 0 0}
+.row progress{display:block;width:100%;height:6px;margin-top:7px;accent-color:var(--accent)}
+.scroll{max-height:410px;overflow:auto;scrollbar-gutter:stable}
+.work-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.work-card{background:var(--soft);padding:12px;border:1px solid var(--line);border-radius:12px;min-width:0}
+.work-card small{display:block;overflow-wrap:anywhere}
+.work-card progress,.coverage progress{display:block;width:100%;height:7px;accent-color:var(--accent);margin-top:6px}
+.coverage{margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--soft)}
+.coverage small{display:block;margin-top:3px}
+.section-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.section-top h2{margin-bottom:4px}
+.project-grid,.chapter-grid,.stage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.project-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.stage-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.video-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:820px){.stage-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:460px){.video-summary{grid-template-columns:1fr;gap:0}}
+.project-card,.stage-tile{padding:14px;border:1px solid var(--line);border-radius:15px;background:var(--soft);text-align:left;overflow-wrap:anywhere}
+.project-card small,.stage-tile small{display:block;margin-top:3px}
+.project-card button{margin-top:11px;background:var(--surface)}
+.project-card progress,.stage-tile progress{display:block;width:100%;height:8px;accent-color:var(--accent);margin-top:9px}
+.stage-tile[aria-pressed=true]{background:var(--tint);border-color:var(--accent)}
+.project-heading h1{font-size:clamp(24px,4vw,40px);margin-bottom:9px}
+.project-heading .actions{margin-top:14px}
+.project-pagination{margin-top:13px}
+#stage-tasks .section-top{margin-bottom:12px}
+#stage-tasks .work-card button{margin-top:8px;margin-right:5px}
+dialog{width:min(520px,calc(100% - 28px));padding:22px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:20px}
+dialog::backdrop{background:#12281db3}
+dialog fieldset{border:1px solid var(--line);border-radius:12px;margin:12px 0;padding:5px 10px}
+dialog legend{padding:0 5px;color:var(--ink);font-weight:650}
+dialog button[type=submit]{margin-top:11px}
+#intake-message:not(:empty){margin-top:8px;color:var(--accent-ink)}
+.source-file{display:block;max-width:660px;margin:12vh auto 0}
+.source-file .sidebar,.source-file header,.source-file .kpis,.source-file .cards{display:none}
+.actions,.form-grid{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+label{display:block;color:var(--muted);font-size:13px;font-weight:600;margin:8px 0}
+input,select{display:block;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:8px 9px;width:100%;margin-top:4px}
+input[type=checkbox]{display:inline;width:auto;vertical-align:middle;margin-right:5px}
+summary{cursor:pointer;color:var(--accent-ink);font-weight:650}
+details{margin-top:11px}
+details[open]>summary{margin-bottom:9px}
+.notice:not(:empty){background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:10px 14px;margin-bottom:14px;position:sticky;top:83px;z-index:1}
+#project-filter{max-width:230px}
+#pause{color:var(--accent-ink)}
+#backup-status{margin-bottom:7px;font-size:13px}
+@media(max-width:960px){body{grid-template-columns:158px minmax(0,1fr);padding:12px;gap:12px}.sidebar,header{top:12px}.sidebar{min-height:calc(100vh - 24px)}.cards{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){body{display:block;padding:10px}.sidebar{position:static;min-height:0;margin-bottom:9px;padding:10px}.topbar{padding:8px;gap:6px}.nav{display:flex;flex-wrap:wrap;margin-top:8px}.nav button,.header-actions button{padding:5px 8px}.mark{width:26px;height:26px}header{top:3px}main{padding:12px 0}.hero,section.panel{padding:15px}.form-grid{grid-template-columns:1fr}}
+</style>
+<aside class="sidebar">
+ <div class="brand"><span class="mark" aria-hidden="true">M</span>Manga Studio</div>
+ <nav class="nav" aria-label="Studio views">
+  <button type="button" data-view="overview" aria-current="page">Overview</button>
+  <button type="button" data-view="library">Library</button>
+  <button type="button" data-view="activity">Activity</button>
+  <button type="button" data-view="usage">Usage</button>
+ </nav>
+</aside>
+<div class="workspace">
+<header><div class="topbar">
+ <label class="search"><input id="project-search" type="search" placeholder="Find a manga project" aria-label="Find a manga project"></label>
+ <div class="header-actions"><button id="open-intake" type="button">Add manga</button><button id="refresh-now" type="button">Refresh</button><button id="run-now" type="button" class="primary" hidden>Run now</button></div>
+</div></header>
+<main>
+<p id="message" class="notice" role="status"></p>
+<div id="view-overview" class="stack">
+ <div class="hero"><div><h1>Overview</h1><p id="hero-project" class="note">Checking active projects…</p>
+   <button id="active-project" type="button" hidden>View active project</button></div>
+  <div class="hero-status"><span id="status" role="status">Connecting…</span> <a id="runs-link" target="_blank" rel="noopener noreferrer" hidden href="https://github.com/Wabsa-kh/manga-studio-runner/actions/workflows/daily-production.yml">Open GitHub Actions</a></div>
+ </div>
+ <section class="panel" id="work-panel" hidden><h2>Working in parallel</h2><small id="work-checkpoint"></small><div class="work-grid" id="active-work"></div></section>
+ <section class="panel" id="coverage-panel" hidden><h2>Manga coverage</h2><div class="work-grid" id="coverage-overview"></div></section>
+ <div class="kpis" aria-label="Production totals">
+  <div class="kpi"><strong id="kpi-running">—</strong><small>Running tasks</small></div>
+  <div class="kpi"><strong id="kpi-queued">—</strong><small>Queued tasks</small></div>
+  <div class="kpi"><strong id="kpi-review">—</strong><small>Need review</small></div>
+  <div class="kpi"><strong id="kpi-videos">—</strong><small>Recent finished videos</small></div>
+ </div>
+ <div class="cards">
+  <section class="panel" id="hosted-runs" hidden><h2>GitHub runs</h2><small id="hosted-run-status" class="note">Checking GitHub…</small><div id="hosted-run-list"></div></section>
+  <section class="panel"><h2>Completed videos</h2><div id="exports"></div></section>
+ </div>
+</div>
+<div id="view-library" class="stack" hidden>
+ <div class="view-title"><h1>Manga library</h1><p class="note">Open a manga to see its production progress.</p></div>
+ <section class="panel" id="project-section" hidden>
+  <div class="section-top"><h2>Manga projects</h2><label><input type="checkbox" id="show-project-archive"> Show archived</label></div>
+  <div id="projects" class="project-grid"></div>
+ </section>
+</div>
+<div id="view-project" class="stack" hidden>
+ <button type="button" id="library-back">Back to library</button>
+ <section class="panel project-heading"><h1 id="project-task-title">Manga</h1><p class="note" id="project-subtitle"></p>
+  <div class="actions" id="project-actions"></div>
+  <div class="video-summary">
+   <div class="coverage" id="project-final-progress"></div>
+   <div class="coverage" id="next-video-progress"></div>
+  </div>
+ </section>
+ <section class="panel" id="project-tasks">
+  <div class="section-top"><h2>Production tracker</h2><small id="project-freshness"></small></div>
+  <div class="stage-grid" id="project-stages" aria-label="Project tracks"></div>
+ </section>
+ <section class="panel" id="stage-tasks">
+  <div class="section-top"><div><h2 id="project-track-title">Downloads</h2><small id="project-track-caption"></small></div>
+   <label>Status<select id="project-filter">
+    <option value="all">All states</option><option value="review">Needs review</option>
+    <option value="running">Running</option><option value="queued">Queued</option>
+    <option value="held">Held</option><option value="paused">Paused</option><option value="done">Complete</option>
+   </select></label></div>
+  <div id="project-task-rows" class="work-grid"></div>
+  <div class="actions project-pagination"><button id="task-prev" type="button">Previous</button><span id="task-page"></span><button id="task-next" type="button">Next</button></div>
+ </section>
+ <section class="panel">
+  <details id="chapters-panel"><summary>Chapter breakdown</summary><div id="project-chapters" class="chapter-grid"></div></details>
+ </section>
+</div>
+<dialog id="intake" aria-labelledby="intake-title">
+ <div class="section-top"><h2 id="intake-title">Add a manga</h2><button id="close-intake" type="button">Close</button></div>
+ <form id="manga">
+  <label>WeebCentral series link<input name="url" type="url" required placeholder="https://weebcentral.com/series/…"></label>
+  <label>Display name <small>(optional)</small><input name="title" maxlength="150" placeholder="Use the title from the link"></label>
+  <div id="intake-release"></div>
+  <details><summary>Intro, recap, outro and credits</summary><div id="intake-editorial"></div></details>
+  <p class="note">The studio chooses storage and Colab accounts, splits downloads across accounts, and upscales before rendering.</p>
+  <p id="intake-message" role="status"></p>
+  <button class="primary" type="submit">Queue manga</button>
+ </form>
+</dialog>
+<dialog id="editorial-dialog" aria-labelledby="editorial-title">
+ <div class="section-top"><h2 id="editorial-title">Project settings</h2><button id="close-editorial" type="button">Close</button></div>
+ <form id="editorial-form"><div id="project-release"></div><details><summary>Messages for individual parts</summary><div id="project-editorial"></div></details>
+  <p class="note">Length and message changes apply to parts that have yet to be queued.</p><p id="settings-message" role="status"></p>
+  <button class="primary" type="submit">Save settings</button></form>
+</dialog>
+<template id="release-fields">
+ <label>Release format<select name="release_mode"><option value="parts_and_full">Individual parts and full manga</option><option value="full_only">Full manga only</option></select></label>
+ <fieldset><legend>Length of each part</legend><div class="form-grid">
+  <label>Minimum minutes<input name="part_min" type="number" required min="5" max="180" value="45"></label>
+  <label>Maximum minutes<input name="part_max" type="number" required min="5" max="180" value="60"></label>
+ </div></fieldset>
+ <label><input name="cleanup_after_upload" type="checkbox" checked style="width:auto"> Clean up working files automatically after the full upload is verified</label>
+</template>
+<template id="editorial-fields">
+ <label>Intro message <small>(optional)</small><input name="intro" maxlength="360" placeholder="Exact words to speak at the start"></label>
+ <label>Outro message <small>(optional)</small><input name="outro" maxlength="360" placeholder="Use the default closing if blank"></label>
+ <label>Call to action <small>(optional)</small><input name="cta" maxlength="360" placeholder="Use the default subscribe message if blank"></label>
+ <label>Supporter credits <small>(optional)</small><input name="credits" maxlength="360" placeholder="Exact names or acknowledgment to read"></label>
+ <label><input name="recap" type="checkbox" checked style="width:auto"> Brief recap from the previous part</label>
+ <label><input name="subscribe" type="checkbox" checked style="width:auto"> Include a short subscribe message</label>
+</template>
+<div id="view-activity" class="stack" hidden>
+ <div class="view-title"><h1>Activity</h1><p class="note">Check what’s running, pause work, or inspect a failure.</p></div>
+ <div class="cards">
+  <section class="panel"><h2>Production stages</h2><div class="actions"><button id="probe" type="button">Check accounts</button><button id="pause" type="button" disabled>Pause queue</button></div>
+   <div id="stages"></div>
+   <details id="manual-controls"><summary>Diagnostics and manual tools</summary>
+    <form id="read"><label>Page ID<input name="page_id" placeholder="ch1-p001" required maxlength="100"></label>
+    <label>Source Drive<select id="drive-slot" name="drive_slot"><option value="1">Drive 1</option></select></label>
+    <label>Original page checksum<input name="sha256" required pattern="[0-9a-f]{64}"></label><button>Queue page reading</button></form>
+    <form id="speech"><label>Narration WAV checksum<input name="sha256" required pattern="[0-9a-f]{64}"></label><button>Queue transcription</button></form>
+    <label><input type="checkbox" id="show-archived"> Show archived diagnostics</label>
+   </details>
+  </section>
+  <section class="panel"><h2>Recent tasks</h2><label>Status<select id="recent-filter">
+   <option value="all">All tasks</option><option value="running">Running</option><option value="queued">Queued</option>
+   <option value="review">Needs review</option><option value="done">Complete</option>
+  </select></label><div id="tasks" class="scroll"></div></section>
+ </div>
+ <div class="cards">
+  <section class="panel"><h2>Queue totals</h2><div id="metrics" class="scroll"></div></section>
+  <section class="panel"><h2>Recent events</h2><div id="events" class="scroll"></div></section>
+ </div>
+</div>
+<div id="view-usage" class="stack" hidden>
+ <div class="view-title"><h1>Usage</h1><p class="note">Model requests, cooldowns, and connected resources.</p></div>
+ <div class="actions"><button id="usage-export" type="button" disabled>Download monthly usage CSV</button></div>
+ <div class="cards">
+  <section class="panel"><h2>Monthly model usage</h2><div id="monthly"></div><details><summary>Recent requests by key</summary><div id="usage" class="scroll"></div></details></section>
+  <section class="panel"><h2>Provider cooldowns</h2><div id="holds" class="scroll"></div></section>
+ </div>
+ <section class="panel"><h2>Connected resources</h2><p id="backup-status" class="note" hidden></p><div id="resources" class="scroll"></div></section>
+ <section class="panel" id="account-panel" hidden><h2>Production accounts</h2><small id="account-info"></small><div class="work-grid" id="account-slots"></div>
+  <button id="connect-account" type="button">Connect an account</button>
+  <details><summary>Connect from another device</summary>
+   <p>On this PC, open <strong>Connect Production Account.cmd</strong> in the Manga Studio folder. Choose Drive or Colab and select remote sign-in. The setup prints the authorization steps and installs the account in the next free slot.</p>
+   <div class="actions">
+    <a href="https://github.com/Wabsa-kh/manga-studio-runner/settings/secrets/actions/new" target="_blank" rel="noopener noreferrer">Add a GitHub secret</a>
+    <a href="https://github.com/Wabsa-kh/manga-studio-runner/settings/variables/actions" target="_blank" rel="noopener noreferrer">Manage Drive names</a>
+   </div>
+  </details>
+ </section>
+ <section class="panel" id="storage-panel" hidden><h2>Storage cleanup</h2><div id="retention-report"></div></section>
+</div>
+</main>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+function rows(id,items,draw){
+ const dst=$(id);dst.replaceChildren();
+ if(!items.length){dst.textContent='No records yet.';return;}
+ for(const item of items){const node=document.createElement('div');node.className='row';draw(node,item);dst.append(node);}
+}
+function label(node,title,detail){
+ const b=document.createElement('strong');b.textContent=title;node.append(b);
+ if(detail){const s=document.createElement('small');s.textContent=detail;node.append(s);}
+}
+const time=t=>new Date(t*1000).toLocaleString();
+async function queue(kind,payload){
+ if(reportOnly)return control('/api/queue',{kind,payload});
+ try{
+  const r=await fetch('/api/queue',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Control':'1'},body:JSON.stringify({kind,payload})});
+  const data=await r.json();if(!r.ok)throw Error(data.error);
+  $('message').textContent=data.reused?'Existing task retained for this exact artifact.':'Queued. A GitHub worker will claim it on its next run.';await refresh();return true;
+ }catch(e){$('message').textContent=e.message;return false;}
+}
+$('manga').onsubmit=async e=>{
+ e.preventDefault();
+ const p=Object.fromEntries(new FormData(e.currentTarget));
+ try{
+  const url=new URL(p.url);
+  if(!/^https:\/\/(?:www\.)?weebcentral\.com\/series\/[A-Za-z0-9]+(?:\/[A-Za-z0-9_-]+)?\/?(?:[?#].*)?$/.test(p.url))throw Error('Use a WeebCentral series link.');
+  const [, , id, slug]=url.pathname.split('/');
+  p.title=p.title.trim()||(slug?slug.replaceAll('-',' ').replaceAll('_',' '):'');
+  if(!p.title)delete p.title;
+  p.url='https://weebcentral.com/series/'+id;
+  const payload={url:p.url,...releaseValues(e.currentTarget),production:true,editorial:editorialValues(e.currentTarget),
+    ...(p.title?{title:p.title}:{}),
+    ...(!reportOnly?{colab_slot:2,drive_slot:2,upscale_profiles:[2]}:{})};
+  $('intake-message').textContent='Submitting to the production queue…';
+  if(await queue('colab_discover',payload)){
+   $('intake').close();e.currentTarget.reset();showView('library');
+  }else $('intake-message').textContent=$('message').textContent;
+ }catch(err){$('intake-message').textContent=err.message;}
+};
+$('probe').onclick=()=>queue('probe',{});
+$('read').onsubmit=e=>{e.preventDefault();const input=Object.fromEntries(new FormData(e.currentTarget));input.drive_slot=Number(input.drive_slot);queue('read_page',input);};
+$('speech').onsubmit=e=>{e.preventDefault();const item=Object.fromEntries(new FormData(e.currentTarget));item.drive_slot=Number($('drive-slot').value);queue('transcribe',item);};
+const stages=[
+ ['Download',['colab_discover','colab_download']],
+ ['Read pages',['read_page']],
+ ['Write scripts',['write_unit']],
+ ['Generate narration',['tts']],
+ ['Upscale',['colab_upscale']],
+ ['Render and assemble',['render_written','assemble_written','render_legacy','assemble_legacy']],
+ ['Private upload',['publish_private']],
+];
+async function control(path,payload){
+ try {
+  const response=await fetch(reportOnly?'/api/hosted-control':path,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Control':'1'},body:JSON.stringify(reportOnly?{action:path.split('/').at(-1),payload}:payload)});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'Control request failed');
+  $('message').textContent=result.local?'Account setup opened on this PC.':reportOnly?'GitHub accepted the request. Saved changes appear after its checkpoint.':'Queue updated.';
+  if(result.run){
+   const link=document.createElement('a');link.href=result.run;link.textContent=' Open run';link.target='_blank';link.rel='noopener noreferrer';
+   $('message').append(link);
+  }
+  await refresh();
+  return true;
+ }catch(error){$('message').textContent=error.message;return false;}
+}
+let paused=false;
+$('pause').onclick=()=>control('/api/pause',{paused:!paused});
+$('show-archived').onchange=()=>refresh();
+
+const desktop=document.documentElement.dataset.desktop==='true';
+const reportOnly=document.documentElement.dataset.report==='true';
+let currentView='overview';
+let activeProject=null;
+let projects=[];
+const views=['overview','library','project','activity','usage'];
+function showView(name){
+ if(!views.includes(name))return;
+ currentView=name;
+ for(const view of views)$('view-'+view).hidden=view!==name;
+ for(const button of document.querySelectorAll('[data-view]')){
+  if(button.dataset.view===(name==='project'?'library':name))button.setAttribute('aria-current','page');
+  else button.removeAttribute('aria-current');
+ }
+ window.scrollTo(0,0);
+}
+for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>showView(button.dataset.view);
+$('refresh-now').onclick=()=>{summaryAt=0;refresh();};
+$('recent-filter').onchange=()=>refresh();
+$('project-search').oninput=()=>{
+ if(currentView!=='library')showView('library');
+ renderProjects();
+};
+$('open-intake').onclick=()=>{
+ $('intake-message').textContent='';
+ $('intake').showModal();
+ $('manga').elements.url.focus();
+};
+$('close-intake').onclick=()=>$('intake').close();
+function editorialValues(form){
+ return {intro:form.elements.intro.value.trim(),outro:form.elements.outro.value.trim(),credits:form.elements.credits.value.trim(),cta:form.elements.cta.value.trim(),
+         recap:form.elements.recap.checked,subscribe:form.elements.subscribe.checked};
+}
+function releaseValues(form){
+ const minimum=Number(form.elements.part_min.value),maximum=Number(form.elements.part_max.value);
+ if(!Number.isInteger(minimum)||!Number.isInteger(maximum)||minimum<5||maximum>180||minimum>maximum)
+  throw Error('Choose a minimum and maximum between 5 and 180 minutes.');
+ return {part_minutes:[minimum,maximum],release_mode:form.elements.release_mode.value,
+         cleanup_after_upload:form.elements.cleanup_after_upload.checked};
+}
+for(const target of ['intake-release','project-release'])$(target).append($('release-fields').content.cloneNode(true));
+for(const target of ['intake-editorial','project-editorial'])$(target).append($('editorial-fields').content.cloneNode(true));
+let editorialProject=null;
+$('close-editorial').onclick=()=>$('editorial-dialog').close();
+$('editorial-form').onsubmit=async event=>{
+ event.preventDefault();
+ const form=event.currentTarget;
+ try{
+  if(await control('/api/project-settings',{id:editorialProject,...releaseValues(form),editorial:editorialValues(form)}))$('editorial-dialog').close();
+  else $('settings-message').textContent=$('message').textContent;
+ }catch(error){$('settings-message').textContent=error.message;}
+};
+$('library-back').onclick=()=>showView('library');
+$('active-project').onclick=()=>{if(activeProject)openProject(activeProject);};
+$('usage-export').onclick=()=>{
+ if(!summary?.monthly?.length)return;
+ const headings=['Month (UTC)','Model','Requests','HTTP 200','Rate limited','Capacity errors','Input tokens','Output tokens'];
+ const records=summary.monthly.map(row=>[summary.month,row.model,row.calls,row.succeeded,row.limited,row.unavailable,row.input,row.output]);
+ const csv=[headings,...records].map(row=>row.map(value=>'"'+String(value??'').replaceAll('"','""')+'"').join(',')).join('\r\n');
+ const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download='manga-studio-usage-'+summary.month+'.csv';
+ link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+if(reportOnly){
+ $('hosted-runs').hidden=false;
+ $('probe').hidden=true;
+ $('manual-controls').hidden=true;
+ $('runs-link').hidden=false;
+ $('run-now').hidden=false;
+ $('run-now').onclick=()=>control('/api/run',{});
+ $('account-panel').hidden=false;
+ $('storage-panel').hidden=false;
+ $('connect-account').onclick=()=>control('/api/connect-account',{});
+
+}
+async function refreshAccounts(){
+ try{
+  const r=await fetch('/api/hosted-accounts');
+  if(!r.ok)throw Error('Could not check GitHub account slots.');
+  const data=await r.json();
+  $('account-info').textContent=data.error||'Configured in GitHub. Runtime availability is checked separately.';
+  if(!data.slots.length)return;
+  const slots=$('account-slots');slots.replaceChildren();
+  for(const {slot,colab,drive} of data.slots){
+   const card=document.createElement('div');card.className='work-card';
+   label(card,'Slot '+slot,(colab?'Colab connected':'Colab available')+' · '+(drive?'Drive connected':'Drive available'));
+   slots.append(card);
+  }
+ }catch(error){$('account-info').textContent=error.message;}
+}
+async function refreshStorage(){
+ const r=await fetch('/api/hosted-storage');
+ if(!r.ok)return;
+ const data=await r.json();
+ const card=$('retention-report');card.replaceChildren();
+ const audit=data.audit;
+ if(audit){
+  label(card,'Drive capacity','Checked '+new Date(audit.checked_utc).toLocaleString());
+  for(const slot of audit.drives){
+   const free=typeof slot.free==='number'?Math.max(0,slot.free/1073741824).toFixed(2)+' GiB free':'Unavailable';
+   const trash=slot.trashed>0?' · '+(slot.trashed/1073741824).toFixed(2)+' GiB in Trash':'';
+   label(card,'Drive '+slot.slot,free+trash+(slot.state==='low'?' · Low space':''));
+  }
+ }
+ const plan=audit?.plan?.state&&audit.plan.state!=='unavailable'?audit.plan:data;
+ if(plan.state==='unavailable'){
+  if(!audit) card.textContent='A storage cleanup report is not available yet.';
+  return;
+ }
+ const count=plan.count??Object.values(plan.counts??{}).reduce((sum,value)=>sum+value,0);
+ const state={planned:'Eligible for cleanup',blocked_manifest_upload:'Drive refused the updated archive manifest. Files are still in place.',
+  blocked_drive_full:'Drive 1 needs space to update the archive. Files are still in place.',
+  archive_refs_updated:'Archive updated. Trash needs verification.',archive_prepared:'Archive prepared. Cleanup can resume.',
+  needs_verified_archive:'Cleanup on hold until the archive can be verified.',legacy_work_active:'Cleanup waits for legacy renders.',
+  selection_changed:'Cleanup needs review because the eligible files changed.',cleanup_interrupted:'Cleanup was interrupted and can resume.',
+  nothing_eligible:'No eligible files remain.',trashed:'Moved to Drive Trash'}[plan.state]||plan.state;
+ label(card,state,typeof plan.bytes==='number'?count+' files · '+(plan.bytes/1073741824).toFixed(2)+' GiB':'');
+ if(plan.state==='trashed'){
+  const note=document.createElement('small');note.textContent='Google Drive counts files in Trash against storage until they are permanently removed.';card.append(note);
+ }
+}
+async function refreshActiveWork(fetched){
+ const r=await fetch('/api/active-work');
+ if(!r.ok)return;
+ const {tasks}=await r.json();
+ $('work-panel').hidden=false;
+ $('work-checkpoint').textContent=fetched?'Last saved activity · '+new Date(fetched).toLocaleTimeString():'Activity from the local queue';
+ const container=$('active-work');container.replaceChildren();
+ if(!tasks.length){container.textContent='No tasks were running in this checkpoint.';return;}
+ for(const task of tasks){
+  const card=document.createElement('div');card.className='work-card';
+  const title=stages.find(([,kinds])=>kinds.includes(task.kind))?.[0]||task.kind.replaceAll('_',' ');
+  label(card,title,[task.title,task.subject,task.colab_slot?'Colab '+task.colab_slot:'',task.drive?'Drive '+task.drive:''].filter(Boolean).join(' · '));
+  const detail=document.createElement('small');detail.textContent=task.progress+'% · '+(task.worker?.split('-hosted-').at(-1)||'Worker');card.append(detail);
+  const bar=document.createElement('progress');bar.max=100;bar.value=task.progress;bar.setAttribute('aria-label',title+' progress');card.append(bar);
+  container.append(card);
+ }
+}
+async function refreshHostedRuns(){
+ try{
+  const response=await fetch('/api/hosted-runs');
+  if(!response.ok)throw Error('Could not load GitHub status.');
+  const data=await response.json();
+  $('hosted-run-status').textContent=data.error||'Checked '+new Date(data.checked).toLocaleTimeString();
+  rows('hosted-run-list',data.runs,(n,run)=>{
+   const state=run.conclusion||({in_progress:'Running',pending:'Waiting for the previous run',queued:'Queued'}[run.status]||run.status);
+   const link=document.createElement('a');link.href=run.url;link.target='_blank';link.rel='noopener noreferrer';
+   link.textContent='Run #'+run.number;n.append(link);
+   const note=document.createElement('small');note.textContent=[state,run.step].filter(Boolean).join(' / ');n.append(note);
+  });
+ }catch(error){$('hosted-run-status').textContent=error.message;}
+}
+const tracks=[
+ ['download','Downloads','chapters',['archive_chapter','colab_download','colab_discover']],
+ ['reading','Page reading','pages',['read_page']],
+ ['upscale','Upscaling','batches',['colab_upscale']],
+ ['writing','Script','units',['write_unit']],
+ ['voice','Narration','clips',['tts']],
+ ['render','Renders','units',['render_written','render_legacy']],
+ ['videos','Videos','parts',['assemble_written','assemble_legacy']],
+];
+const states={queued:'Queued',running:'Running',review:'Needs review',held:'On hold',done:'Complete',paused:'Paused',omitted:'Omitted'};
+const taskPageSize=16;
+let selectedProject=null,selectedTrack='download',taskOffset=0;
+let projectTaskRequest=0;
+
+function trackTotals(project,kinds){
+ const selected=project.counts.filter(item=>kinds.includes(item.kind));
+ const count=(...status)=>selected.filter(item=>status.includes(item.state)).reduce((sum,item)=>sum+item.count,0);
+ return {total:selected.reduce((sum,item)=>sum+item.count,0),done:count('done','omitted'),running:count('running'),review:count('review')};
+}
+function meter(target,done,total,name){
+ if(!total)return;
+ const bar=document.createElement('progress');
+ bar.max=total;bar.value=done;bar.setAttribute('aria-label',name);target.append(bar);
+}
+function openProject(project){
+ selectedProject=project;taskOffset=0;
+ selectedTrack=tracks.find(([, , ,kinds])=>trackTotals(project,kinds).running)?.[0]||'download';
+ $('project-filter').value='all';$('chapters-panel').open=false;
+ showView('project');
+ renderProjectWorkspace();
+ void refreshProjectTasks();
+}
+function renderProjectWorkspace(){
+ const project=selectedProject;if(!project)return;
+ const state=project.state==='done'?'active':project.state;
+ $('project-task-title').textContent=project.title;
+ $('project-subtitle').textContent=[project.finalization||state[0].toUpperCase()+state.slice(1),
+  'Drive '+project.drive,project.release_mode==='full_only'?'Full manga only':project.part_minutes.join('–')+' min per video',
+  project.upscale_model==='animevideo-v3-4x'?'AnimeVideo v3 · 4× upscale':
+   project.upscaling?'Upscaling enabled':'Existing project uses original pages'].join(' · ');
+ const controls=$('project-actions');controls.replaceChildren();
+ const toggle=document.createElement('button');
+ const next=state==='archived'?'paused':state==='paused'?'active':'paused';
+ toggle.textContent=state==='archived'?'Restore':state==='paused'?'Resume project':'Pause project';
+ toggle.onclick=()=>control('/api/project',{id:project.id,state:next});controls.append(toggle);
+ if(reportOnly&&state==='archived'&&!project.finalization){
+  const preview=project.cleanup;
+  const prune=document.createElement('button');prune.type='button';prune.textContent='Preview media cleanup';
+  prune.onclick=()=>control('/api/cleanup-project',{id:project.id});controls.append(prune);
+  if(preview){
+   const info=document.createElement('small');
+   info.textContent=preview.count+' files · '+(preview.bytes/1073741824).toFixed(2)+' GiB'+(preview.state==='trashed'?' moved to Trash':' eligible');
+   controls.append(info);
+   if(preview.count>0&&preview.state!=='trashed'){
+    const apply=document.createElement('button');apply.type='button';apply.textContent=preview.state==='trashing'?'Resume cleanup':'Move media to Drive Trash';
+    apply.onclick=()=>{if(confirm('Move '+preview.count+' verified files from '+project.title+' to Drive Trash?'))
+      void control('/api/cleanup-project',{id:project.id,plan:preview.id});};controls.append(apply);
+   }
+  }
+ }
+ if(reportOnly&&project.finalization&&project.finalization!=='Waiting for final parts'&&state!=='paused'){
+  const finish=document.createElement('button');finish.type='button';
+  const cleanup=project.finalization==='Ready for cleanup';
+  finish.textContent=cleanup?'Clean up now':'Finalize or retry';
+  finish.onclick=()=>{
+   if(cleanup&&!window.confirm('Permanently delete this project’s working files? The finished release is kept.'))return;
+   void control('/api/retire-project',{id:project.id,keep_finished:true,force_cleanup:cleanup});
+  };
+  controls.append(finish);
+ }
+ const edit=document.createElement('button');edit.type='button';edit.textContent='Project settings';
+ edit.onclick=()=>{
+  editorialProject=project.id;
+  const form=$('editorial-form');
+  form.reset();
+  $('settings-message').textContent='';
+  form.elements.release_mode.value=project.release_mode||'parts_and_full';
+  form.elements.part_min.value=project.part_minutes[0];form.elements.part_max.value=project.part_minutes[1];
+  form.elements.cleanup_after_upload.checked=project.cleanup_after_upload!==false;
+  for(const key of ['intro','outro','credits','cta'])form.elements[key].value=project.editorial?.[key]||'';
+  for(const key of ['recap','subscribe'])form.elements[key].checked=project.editorial?.[key]??true;
+  const finalizing=project.finalization&&!['Waiting for final parts','Ready to finalize'].includes(project.finalization);
+  for(const key of ['release_mode','part_min','part_max','intro','outro','credits','cta','recap','subscribe'])
+   form.elements[key].disabled=Boolean(finalizing);
+  $('editorial-dialog').showModal();
+ };
+ controls.append(edit);
+ if(state==='paused'){
+  const archive=document.createElement('button');archive.textContent='Archive project';
+  archive.onclick=()=>control('/api/project',{id:project.id,state:'archived'});controls.append(archive);
+ }
+ const coverage=$('project-final-progress');coverage.replaceChildren();
+ const fullOnly=project.release_mode==='full_only';
+ label(coverage,project.chapters_in_videos+' of '+(project.chapter_total||'—')+' chapter entries '+(fullOnly?'assembled':'in finished videos'),
+       project.parts+' '+(fullOnly?'internal story chunks':'finished '+(project.parts===1?'video':'videos'))+' · '+Math.round(project.video_seconds/60)+' minutes assembled');
+ meter(coverage,project.chapters_in_videos,project.chapter_total,'Finished video coverage');
+ const nextVideo=$('next-video-progress');nextVideo.replaceChildren();
+ label(nextVideo,'Next video',
+       project.unassembled_units+' rendered '+(project.unassembled_units===1?'unit':'units')+
+       ' · '+Math.round(project.unassembled_seconds/60)+' minutes rendered for upcoming parts');
+ meter(nextVideo,Math.min(project.unassembled_seconds,project.part_minutes[0]*60),
+       project.part_minutes[0]*60,'Rendered footage toward the minimum video length');
+ const stageList=$('project-stages');stageList.replaceChildren();
+ for(const [stage,title,unit,kinds] of tracks){
+  const total=trackTotals(project,kinds);
+  const button=document.createElement('button');button.type='button';button.className='stage-tile';
+  button.setAttribute('aria-pressed',String(stage===selectedTrack));
+  label(button,title,total.total?total.done+' / '+total.total+' '+unit+' complete':'Waiting for inputs');
+  if(total.running||total.review){
+   const note=document.createElement('small');note.textContent=[total.running?total.running+' running':'',total.review?total.review+' need review':''].filter(Boolean).join(' · ');button.append(note);
+  }
+  meter(button,total.done,total.total,title+' progress');
+  button.onclick=()=>{
+   selectedTrack=stage;taskOffset=0;$('project-filter').value='all';
+   renderProjectWorkspace();void refreshProjectTasks();
+  };
+  stageList.append(button);
+ }
+}
+async function refreshProjectTasks(){
+ if(!selectedProject||currentView!=='project')return;
+ const request=++projectTaskRequest;
+ const [,title,unit]=tracks.find(([id])=>id===selectedTrack);
+ $('project-track-title').textContent=title;
+ const query=new URLSearchParams({project:selectedProject.id,stage:selectedTrack,state:$('project-filter').value,offset:taskOffset});
+ const response=await fetch('/api/project-tasks?'+query);
+ if(request!==projectTaskRequest||currentView!=='project'||!response.ok)return;
+ const data=await response.json();
+ if(request!==projectTaskRequest||currentView!=='project')return;
+ $('project-track-caption').textContent=data.tasks.length?'Showing '+unit+' for '+selectedProject.title:'Nothing queued on this track yet.';
+ $('task-prev').disabled=taskOffset===0;
+ $('task-next').disabled=!data.more;
+ $('task-page').textContent='Page '+(taskOffset/taskPageSize+1);
+ rows('project-task-rows',data.tasks,(n,task)=>{
+  n.className='work-card';
+  const reservedLabel=task.unit&&task.unit!==task.subject?' · '+task.unit:'';
+  label(n,(task.subject||task.kind.replaceAll('_',' '))+reservedLabel,
+        [states[task.state]||task.state,task.colab_slot?'Colab '+task.colab_slot:'',task.duration?Math.round(task.duration/60)+' min':''].filter(Boolean).join(' · '));
+  if(task.state==='running')meter(n,task.progress,100,(task.subject||title)+' progress');
+  if(task.state==='done'||task.state==='running'){
+   const stamp=document.createElement('small');stamp.textContent=(task.state==='done'?'Saved ':'Updated ')+time(task.updated);n.append(stamp);
+  }
+  if(task.reason||(task.state==='queued'&&task.due>Date.now()/1000)){
+   const note=document.createElement('small');
+   note.textContent=[task.reason,task.due>Date.now()/1000?'Retry after '+time(task.due):''].filter(Boolean).join(' · ');n.append(note);
+  }
+  if(/^[a-zA-Z0-9_-]+$/.test(task.drive_file_id||'')){
+   const link=document.createElement('a');link.href='https://drive.google.com/file/d/'+task.drive_file_id+'/view';
+   link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open saved video';n.append(link);
+  }
+  if(task.state==='held'||task.state==='queued'&&task.kind!=='archive_chapter'){
+   const button=document.createElement('button');button.textContent=task.state==='queued'?'Hold':'Resume';
+   button.onclick=()=>control('/api/task-control',{id:task.id,action:task.state==='queued'?'hold':'resume'});n.append(button);
+  }
+  if(task.state==='review'&&['colab_discover','colab_download','colab_upscale','render_written','assemble_written','render_legacy','assemble_legacy'].includes(task.kind)){
+   const retry=document.createElement('button');retry.textContent='Retry';retry.onclick=()=>control('/api/retry-media',{id:task.id});n.append(retry);
+  }
+ });
+}
+async function refreshChapterBreakdown(){
+ if(!selectedProject||!$('chapters-panel').open)return;
+ const id=selectedProject.id;
+ const r=await fetch('/api/project-chapters?'+new URLSearchParams({project:id}));
+ if(!r.ok)return;
+ const {chapters}=await r.json();
+ if(id!==selectedProject?.id)return;
+ rows('project-chapters',chapters,(n,chapter)=>{
+  n.className='work-card';label(n,chapter.name);
+  for(const [key,title] of tracks.filter(([name])=>['download','reading','writing','render'].includes(name))){
+   const work=chapter.work[key];const note=document.createElement('small');
+   note.textContent=title+' · '+(work?work.done+'/'+work.total:'Waiting');n.append(note);
+   if(work)meter(n,work.done,work.total,chapter.name+' '+title);
+  }
+ });
+}
+if(desktop){
+ $('project-section').hidden=false;
+ $('show-project-archive').onchange=renderProjects;
+ $('project-filter').onchange=()=>{taskOffset=0;void refreshProjectTasks();};
+ $('task-prev').onclick=()=>{taskOffset=Math.max(0,taskOffset-taskPageSize);void refreshProjectTasks();};
+ $('task-next').onclick=()=>{taskOffset+=taskPageSize;void refreshProjectTasks();};
+ $('chapters-panel').ontoggle=()=>{if($('chapters-panel').open)void refreshChapterBreakdown();};
+}
+async function refreshProjects(){
+ const response=await fetch('/api/projects');
+ if(!response.ok)return;
+ const data=await response.json();
+ projects=data.projects;
+ if(selectedProject){
+  selectedProject=projects.find(project=>project.id===selectedProject.id)||selectedProject;
+  if(currentView==='project'){renderProjectWorkspace();void refreshChapterBreakdown();}
+ }
+ const production=projects.filter(p=>['active','done'].includes(p.state));
+ activeProject=production.find(p=>p.counts.some(task=>task.state==='running'))||production[0]||null;
+ $('active-project').hidden=!activeProject;
+ $('active-project').textContent=activeProject?'View '+activeProject.title:'View active project';
+ $('hero-project').textContent=production.length?
+  'In production · '+production.map(p=>p.title).join(', '):'No active manga projects.';
+ const coverage=$('coverage-overview');coverage.replaceChildren();
+ for(const project of projects.filter(p=>p.chapter_total&&p.state!=='archived')){
+  const card=document.createElement('div');card.className='work-card';
+  label(card,project.title,project.chapters_in_videos+' / '+project.chapter_total+' chapter entries in finished videos');
+  const bar=document.createElement('progress');bar.max=project.chapter_total;bar.value=project.chapters_in_videos;
+  bar.setAttribute('aria-label',project.title+' chapter coverage');card.append(bar);
+  coverage.append(card);
+ }
+ $('coverage-panel').hidden=!coverage.childElementCount;
+ renderProjects();
+}
+function renderProjects(){
+ const search=$('project-search').value.trim().toLowerCase();
+ rows('projects',projects.filter(p=>(p.state!=='archived'||$('show-project-archive').checked)&&
+      (p.title||'').toLowerCase().includes(search)),(n,p)=>{
+  n.className='project-card';
+  const state=p.state==='done'?'active':p.state;
+  label(n,p.title,[p.finalization||state[0].toUpperCase()+state.slice(1),p.release_mode==='full_only'?'Full manga only':p.part_minutes.join('–')+' min per video'].join(' · '));
+  const note=document.createElement('small');
+  note.textContent=p.chapter_total?p.chapters_in_videos+' of '+p.chapter_total+' chapter entries in finished videos':'Chapter discovery pending';
+  n.append(note);
+  meter(n,p.chapters_in_videos,p.chapter_total,p.title+' video coverage');
+  const details=document.createElement('button');details.textContent='View production';
+  details.onclick=()=>openProject(p);n.append(details);
+ });
+}
+let summary=null,summaryAt=0,refreshing=false;
+async function refresh(){
+ if(document.hidden||refreshing)return;
+ refreshing=true;
+ try{
+  const r=await fetch('/api/live');
+  const live=await r.json();
+  if(!r.ok)throw Error(live.error||'Connection unavailable');
+  const refreshSummary=!summary||Date.now()-summaryAt>=60000;
+  if(refreshSummary){
+   if(reportOnly){void refreshHostedRuns();void refreshAccounts();void refreshStorage().catch(()=>{});}
+   const report=await fetch('/api/status');
+   if(report.ok){summary=await report.json();summaryAt=Date.now();}
+  }
+  if(live.health){
+   const backup=$('backup-status');backup.hidden=false;
+   const committed=live.health.drive_checkpoint;
+   if(reportOnly){
+    const fetched=live.health.fetched_utc;
+    backup.textContent=fetched?'Hosted checkpoint fetched '+new Date(fetched).toLocaleString():'Showing the saved desktop copy while the hosted checkpoint downloads.';
+   }else backup.textContent=committed?'Last verified Drive backup '+new Date(committed).toLocaleString():'Drive backup awaiting verification';
+  }
+  if(desktop)await Promise.all([refreshSummary?refreshProjects():null,currentView==='project'?refreshProjectTasks():null]);
+  if(currentView==='project'&&live.health?.fetched_utc)$('project-freshness').textContent='Checkpoint '+new Date(live.health.fetched_utc).toLocaleTimeString();
+  const d={...(summary||{resources:[],metrics:[],holds:[],exports:[],usage:[],events:[]}),...live};
+  if(desktop&&currentView==='overview')void refreshActiveWork(live.health?.fetched_utc).catch(()=>{});
+  for(const state of ['running','queued','review']){
+   $('kpi-'+state).textContent=d.metrics.filter(item=>item.state===state).reduce((sum,item)=>sum+item.count,0).toLocaleString();
+  }
+  $('kpi-videos').textContent=d.exports.length.toLocaleString();
+  $('usage-export').disabled=!(d.monthly||[]).length;
+  paused=d.paused;
+  $('pause').disabled=false;$('pause').textContent=paused?'Resume queue':'Pause queue';
+  $('status').textContent=(paused?'Paused  /  ':'Updated ')+new Date().toLocaleTimeString();
+  const pausedStages=new Set(d.paused_stages||[]);
+  rows('stages',stages,(n,[name,kinds])=>{
+   const halted=kinds.some(kind=>pausedStages.has(kind));
+   const tasks=(d.metrics||[]).filter(item=>kinds.includes(item.kind));
+   const counts=['running','queued','review','done'].map(state=>{
+    const count=tasks.filter(item=>item.state===state).reduce((sum,item)=>sum+item.count,0);
+    return count?count+' '+state:'';
+   }).filter(Boolean).join(' / ');
+   label(n,name,counts||'No tasks');
+   const button=document.createElement('button');
+   button.textContent=halted?'Resume '+name.toLowerCase():'Pause '+name.toLowerCase();
+   button.onclick=()=>control('/api/stage',{kinds,paused:!halted});
+   n.append(button);
+  });
+  const drive=$('drive-slot'), previous=drive.value;
+  drive.replaceChildren();
+  for(const i of [1,2,3,4])if(i===1||d.resources.some(x=>x.id==="drive_"+i))drive.add(new Option("Drive "+i,String(i)));
+  if([...drive.options].some(o=>o.value===previous))drive.value=previous;
+  rows('resources',d.resources,(n,x)=>{
+   const meta=JSON.parse(x.details);delete meta.catalog;
+   label(n,x.id,[x.kind,x.provider,x.quota_group,meta.status,meta.free_bytes!==undefined?(meta.free_bytes/1073741824).toFixed(2)+' GiB free':'',time(x.checked)].filter(Boolean).join('  /  '));
+  });
+  rows('exports',d.exports||[],(n,x)=>{
+   const info=JSON.parse(x.result);
+   label(n,(info.title?info.title+' / ':x.id.includes(':5263eb4241b5:')?'7th Time Loop / ':'')+info.part,
+         [info.height+'p',Math.round(info.duration/60)+' minutes',x.chapters?.length?x.chapters.length+' chapter entries':'',time(x.updated)].filter(Boolean).join(' / '));
+   if(x.chapters?.length){
+    const list=document.createElement('details'),heading=document.createElement('summary'),items=document.createElement('p');
+    heading.textContent='Included chapters';items.textContent=x.chapters.join(', ');list.append(heading,items);n.append(list);
+   }
+   if(/^[a-zA-Z0-9_-]+$/.test(info.drive_file_id||'')){
+    const a=document.createElement('a');a.textContent='Open video in Drive';
+    a.href='https://drive.google.com/file/d/'+info.drive_file_id+'/view';
+    a.target='_blank';a.rel='noopener noreferrer';n.append(a);
+   }
+   if(/^[A-Za-z0-9_-]{11}$/.test(x.youtube_id||'')){
+    const a=document.createElement('a');a.textContent='Watch on YouTube (private)';
+    a.href='https://www.youtube.com/watch?v='+x.youtube_id;
+    a.target='_blank';a.rel='noopener noreferrer';n.append(a);
+   }else if(x.upload_state){
+    const note=document.createElement('small');note.textContent='Private upload · '+x.upload_state;n.append(note);
+   }
+   if(desktop&&!reportOnly&&!x.upload_state){
+    const publish=document.createElement('button');publish.textContent='Queue private YouTube upload';
+    publish.onclick=()=>control('/api/publish-local',{id:x.id});n.append(publish);
+   }
+  });
+  rows('metrics',d.metrics||[],(n,x)=>label(n,x.kind.replaceAll('_',' ')+'  /  '+x.state,x.count+' tasks'));
+  rows('holds',d.holds||[],(n,x)=>label(n,x.model,x.scope+'  /  resumes '+time(x.until)));
+  const taskFilter=$('recent-filter').value;
+  rows('tasks',d.tasks.filter(x=>(taskFilter==='all'||x.state===taskFilter)&&(x.state!=='archived'||$('show-archived').checked)).slice(0,12),(n,x)=>{
+   const info=JSON.parse(x.result||'{}');
+   const coverage=info.panel_coverage;
+   label(n,x.kind.replaceAll('_',' ')+'  /  '+x.state,[x.worker,x.attempts+' attempts',time(x.updated),info.reason,
+     coverage?.known?coverage.in_frame+'/'+coverage.known+' panels framed in planned holds':''].filter(Boolean).join('  /  '));
+   const p=document.createElement('progress');p.max=100;p.value=x.progress;p.setAttribute('aria-label',x.progress+' percent');n.append(p);
+   if(!reportOnly&&x.state==='review'&&['render_legacy','assemble_legacy','render_written','assemble_written',
+      'colab_discover','colab_download','colab_upscale','publish_private'].includes(x.kind)){
+    const retry=document.createElement('button');retry.textContent='Retry this task';
+    retry.onclick=async()=>{try{const r=await fetch('/api/retry-media',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Control':'1'},body:JSON.stringify({id:x.id})});if(!r.ok)throw Error('Retry request was not accepted');await refresh();}
+    catch(e){$('message').textContent=e.message;}};
+    n.append(retry);
+   }
+   if(!reportOnly&&['probe','transcribe'].includes(x.kind)&&['done','archived'].includes(x.state)){
+    const action=document.createElement('button');
+    action.textContent=x.state==='archived'?'Restore diagnostic':'Archive diagnostic';
+    action.onclick=()=>control('/api/archive-diagnostic',{id:x.id,archived:x.state!=='archived'});
+    n.append(action);
+   }
+   if(info.drive_file_id&&/^[a-zA-Z0-9_-]+$/.test(info.drive_file_id)){
+    const a=document.createElement('a');a.textContent='Open verified Drive file';a.href='https://drive.google.com/file/d/'+info.drive_file_id+'/view';a.target='_blank';a.rel='noopener noreferrer';n.append(a);
+   }
+   if(/^[a-zA-Z0-9_-]{11}$/.test(info.youtube_id||'')){
+    const link=document.createElement('a');link.textContent='Open private YouTube video';
+    link.href='https://www.youtube.com/watch?v='+info.youtube_id;link.target='_blank';link.rel='noopener noreferrer';n.append(link);
+   }
+   if(info.evidence||typeof info.text==='string'){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
+    summary.textContent=info.evidence?'Verified extraction':'Transcript';pre.style.whiteSpace='pre-wrap';pre.textContent=info.evidence?JSON.stringify(info.evidence,null,2):info.text;
+    details.append(summary,pre);n.append(details);}
+
+  });
+  rows('monthly',d.monthly||[],(n,x)=>label(n,x.model,
+    [d.month+' UTC',x.calls+' recorded attempts',x.succeeded+' returned 200',x.limited+' rate limited',x.unavailable+' unavailable',
+     x.input+' input / '+x.output+' output tokens reported'].join(' / ')));
+  rows('usage',d.usage,(n,x)=>label(n,x.model+'  /  '+x.status,x.quota_day+'  /  '+x.credential+'  /  '+x.calls+' calls  /  '+x.input+' input / '+x.output+' output tokens'));
+  rows('events',d.events,(n,x)=>label(n,x.action,time(x.at)+(x.task_id?'  /  '+x.task_id.slice(0,28):'')));
+ }catch(error){$('status').textContent=error.message||'Connection unavailable';}
+ finally{refreshing=false;}
+}
+if(location.protocol==='file:'){
+ document.body.classList.add('source-file');
+ $('status').textContent='The dashboard needs the local Manga Studio service.';
+ $('hero-project').textContent='Double-click Manga Studio on your Windows desktop to open the dashboard.';
+}else{
+ refresh();setInterval(refresh,12000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+}
+</script></html>

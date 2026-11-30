@@ -1,0 +1,402 @@
+import importlib.util
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from urllib.request import urlopen
+
+from app import create_server
+from store import Store
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / "state.sqlite")
+
+    def test_single_claim_and_idempotent_enqueue(self):
+        task = self.store.enqueue("book:chapter:1", "download", {})
+        self.assertEqual(self.store.enqueue("book:chapter:1", "download", {}), task)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = list(pool.map(lambda i: self.store.claim(str(i), ["download"]), range(2)))
+        self.assertEqual(sum(c is not None for c in claims), 1)
+
+    def test_finished_project_checks_every_part_and_configured_upload(self):
+        from project_retirement import next_finished_project, save_release_plans
+
+        path = self.root / "retirement.sqlite"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.executescript("""CREATE TABLE control(name TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE task(id TEXT PRIMARY KEY,kind TEXT,state TEXT,payload TEXT,result TEXT);
+                CREATE TABLE project_task(project TEXT,task_id TEXT);""")
+            for part in (1, 2):
+                conn.execute("INSERT INTO task VALUES(?,?,?,?,?)", (f"part:{part}", "assemble_written",
+                    "done" if part==1 else "queued", json.dumps({"series":"book", "part":f"part-{part:03}",
+                    "scope":{"scope_hash":f"scope-{part}"}}), json.dumps({"sha256":str(part),
+                    "timeline":{"frames":30}, "drive_file_id":f"export-{part}"})))
+        save_release_plans(path, {"book":["scope-1", "scope-2"]})
+        self.assertIsNone(next_finished_project(path, require_upload=False))
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("UPDATE task SET state='done' WHERE id='part:2'")
+        self.assertEqual(next_finished_project(path, require_upload=False), "book")
+        self.assertIsNone(next_finished_project(path, require_upload=True))
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("INSERT INTO task VALUES('book','colab_discover','done',?,NULL)",
+                         (json.dumps({"release_mode":"full_only", "cleanup_after_upload":False}),))
+        self.assertEqual(next_finished_project(path, require_upload=True), "book")
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("INSERT INTO control VALUES('retirement:book','{\"final_verified\":true}')")
+        self.assertIsNone(next_finished_project(path, require_upload=True))
+        self.assertEqual(next_finished_project(path, require_upload=True, only_project="book"), "book")
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("UPDATE task SET payload='{}' WHERE id='book'")
+            for part in (1, 2):
+                conn.execute("INSERT INTO task VALUES(?, 'publish_private', 'done', '{}', ?)",
+                             (f"publish:{part}", json.dumps({"youtube_id":f"video-{part}"})))
+        self.assertEqual(next_finished_project(path, require_upload=True), "book")
+
+    def test_retirement_keeps_work_until_full_video_is_verified(self):
+        from unittest.mock import patch
+        from project_retirement import retire
+
+        path = self.root / "unfinished-release.sqlite"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.executescript("""CREATE TABLE control(name TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE task(id TEXT PRIMARY KEY,kind TEXT,state TEXT,payload TEXT,result TEXT);
+                CREATE TABLE project_task(project TEXT,task_id TEXT);
+                INSERT INTO task VALUES('book','colab_discover','done','{"title":"Book"}','{"chapters":[]}');""")
+        with (patch.dict("os.environ", {"YOUTUBE_TOKEN_JSON":"test", "YOUTUBE_CHANNEL_ID":"test"}),
+              patch("project_retirement.next_finished_project", return_value="book"),
+              patch("project_retirement.keep_parts", return_value=[{"part":1}]),
+              patch("project_retirement.finalize_video", return_value=None),
+              patch("project_retirement.write_release_index") as index,
+              patch("project_retirement.selected_media") as media,
+              patch("project_retirement.delete_records") as records):
+            retire(path, "book", lambda: None, purge_working=True)
+        index.assert_not_called()
+        media.assert_not_called()
+        records.assert_not_called()
+        with closing(sqlite3.connect(path)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM task").fetchone()[0], 1)
+
+    def test_parallel_disjoint_chapters_and_dependency(self):
+        a = self.store.enqueue("chapter:1", "download", {})
+        b = self.store.enqueue("chapter:2", "download", {})
+        child = self.store.enqueue("read:chapter:1", "read", {}, depends=(a,))
+        self.assertIsNone(self.store.claim("reader", ["read"]))
+        one = self.store.claim("downloader-1", ["download"])
+        two = self.store.claim("downloader-2", ["download"])
+        self.assertEqual({one["id"], two["id"]}, {a, b})
+        self.store.finish(one if one["id"] == a else two, {"verified": True}, True)
+        self.assertEqual(self.store.claim("reader", ["read"])["id"], child)
+
+    def test_expired_lease_has_stale_completion_fencing(self):
+        self.store.enqueue("chapter:1", "download", {})
+        old = self.store.claim("dead-worker", ["download"], ttl=0)
+        new = self.store.claim("replacement", ["download"])
+        self.assertEqual(old["id"], new["id"])
+        self.assertFalse(self.store.finish(old, {}, True))
+        self.assertTrue(self.store.finish(new, {}, True))
+
+    def test_archive_refuses_full_drive_and_preserves_verified_local_video(self):
+        from unittest.mock import patch
+        from render_tasks import archive_part, hash_file, MediaError
+        config=self.root/"drive.conf"
+        config.write_text("[gdrive]")
+        remote=self.store.add_resource("Test Drive","drive",str(config),{"remote":"gdrive:"})
+        video=self.root/"video.mp4"
+        video.write_bytes(b"completed output")
+        parent=self.store.enqueue("assembly","assemble_part",{})
+        work=self.store.claim("render",["assemble_part"])
+        self.store.finish(work,{"path":str(video),"sha256":hash_file(video),"bytes":video.stat().st_size},True)
+        self.store.enqueue("archive","archive_part",{"assembly":parent},resource=remote,depends=(parent,))
+        task=self.store.claim("archive",["archive_part"])
+        with patch("workers.execute",return_value={"free":1}),patch("subprocess.run") as process:
+            with self.assertRaisesRegex(MediaError,"verified video remains local"):
+                archive_part(self.store,task)
+            process.assert_not_called()
+        self.assertTrue(video.is_file())
+
+    def test_part_planner_keeps_order_and_short_tail_without_replanning(self):
+        from part_planner import plan_parts
+        units=[dict(id=f"unit-{n:04}",text_sha256=f"draft-{n}",duration_seconds=600,
+                    boundary={"score":5 if n==5 else 2}) for n in range(1,8)]
+        started=plan_parts(units)
+        self.assertEqual(len(started["parts"]),1)
+        self.assertEqual(started["parts"][0]["duration_seconds"],3000)
+        done=plan_parts(units,complete=True,frozen=started["parts"])
+        self.assertEqual([u["id"] for part in done["parts"] for u in part["units"]],[x["id"] for x in units])
+        self.assertEqual(done["parts"][1]["duration_exception"],"short_remaining_or_boundary")
+        with self.assertRaisesRegex(ValueError,"frozen part changed"):
+            plan_parts([{**units[0],"text_sha256":"changed"},*units[1:]],frozen=started["parts"])
+
+    def test_part_planner_keeps_a_complete_fitting_book_together(self):
+        from part_planner import plan_parts
+        units=[dict(id=f"unit-{n:04}",text_sha256=f"draft-{n}",duration_seconds=600,
+                    boundary={"score":5 if n==5 else 1}) for n in range(1,7)]
+        result=plan_parts(units,complete=True)
+        self.assertEqual(len(result["parts"]),1)
+        self.assertEqual(result["parts"][0]["duration_seconds"],3600)
+
+    def test_dashboard_hides_credential_references(self):
+        path = self.root / "private-file.txt"
+        path.write_text("test-secret-value")
+        self.store.add_resource("Colab fixture", "colab", str(path), {})
+        server = create_server(self.store, 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with urlopen(url+"/api/status", timeout=5) as response:
+                state = response.read().decode()
+            self.assertNotIn(str(path.name), state)
+            self.assertNotIn("test-secret-value", state)
+            self.assertEqual(json.loads(state)["resources"][0]["name"], "Colab fixture")
+            with urlopen(url, timeout=5) as response:
+                self.assertIn("Manga Studio VNext", response.read().decode())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "Hosted checkpoint dependency is absent")
+    def test_hosted_session_waits_for_interrupted_render_lease(self):
+        from hosted_job import SCHEMA, choose_colab_slot, continuation_work, pending_soon
+
+        path = self.root / "hosted.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(SCHEMA.read_text(encoding="utf-8"))
+            now = db.execute("SELECT unixepoch()").fetchone()[0]
+            db.execute("""INSERT INTO task (id,kind,payload,state,updated,due,expires,attempts)
+                        VALUES ('render','render_written','{}','running',?,?,?,1)""",
+                       (now, now, now + 120))
+        self.assertTrue(continuation_work(path, {"render_written"}))
+        self.assertTrue(pending_soon(path, now + 300))
+        self.assertFalse(pending_soon(path, now + 60))
+        self.assertFalse(pending_soon(path, now + 300, {"render_written"}))
+        self.assertEqual(choose_colab_slot([2, 3, 4], {2}, {3}), 4)
+        self.assertEqual(choose_colab_slot([2, 3, 4], {2}, {3, 4}), 0)
+
+    def test_colab_render_reuses_verified_receipt(self):
+        import os
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from cloud_colab import process
+
+        task = {"id": "fixture", "kind": "render_written", "lease": "lease",
+                "payload": json.dumps({"drive_slot": 2, "unit": "unit-0001"})}
+        digest = "a" * 64
+        video = {"unit": "unit-0001", "sha256": digest, "object": f"renders/aa/{digest}.mp4",
+                 "width": 1920, "height": 1080, "fps": "30/1", "source": "vnext"}
+        profiles = {"COLAB_ADC_JSON_3": "{}", "MANGA_RCLONE_CONFIG": "source config",
+                    "MANGA_RCLONE_CONFIG_2": "destination config", "MANGA_DRIVE_REMOTE_2": "drive:"}
+        with patch.dict(os.environ, profiles), patch("cloud_colab.subprocess.run") as run:
+            def receipt(command, **_):
+                return CompletedProcess(command, 0, json.dumps({"task": "fixture", "render": video}).encode(), b"")
+            run.side_effect = receipt
+            self.assertEqual(process(task, None, render_slot=3), ("done", video, 0))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][0], "rclone")
+            video["height"] = 720
+            state, result, _ = process(task, None, render_slot=3)
+            self.assertEqual(state, "deferred")
+            self.assertIn("video metadata", result["reason"])
+
+    def test_t4_encoder_preserves_frame_format_and_requires_quality(self):
+        from cloud_render import nvenc_command, retains_quality, sample_frames
+
+        command = ["ffmpeg", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "1920x1080",
+                   "-r", "30", "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                   "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "4", "picture.mp4"]
+        accelerated = nvenc_command(command)
+        self.assertEqual(accelerated[:13], command[:13])
+        self.assertEqual(accelerated[-3:], ["-pix_fmt", "yuv420p", "picture.mp4"])
+        self.assertIn("h264_nvenc", accelerated)
+        baseline = [(0.9, 0.9), (0.95, 0.95)]
+        self.assertTrue(retains_quality(baseline, [(0.9, 0.95), (0.96, 0.95)], 2))
+        self.assertFalse(retains_quality(baseline, [(0.89, 0.9), (1.0, 1.0)], 2))
+        self.assertFalse(retains_quality(baseline, baseline[:1], 2))
+        self.assertEqual(len(sample_frames(120)), 36)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Video dependency is absent")
+    def test_camera_rounding_comparison_handles_signed_differences(self):
+        import numpy as np
+        from cloud_camera_cuda import rounding_difference
+
+        reference = np.full((10, 10, 3), 255, dtype=np.uint8)
+        accelerated = reference.copy()
+        self.assertEqual(rounding_difference(reference, accelerated), (0, 0))
+        accelerated[0, 0, 0] = 254
+        self.assertEqual(rounding_difference(reference, accelerated), (1, 1/300))
+        accelerated[4, 1, 1] = 0
+        self.assertEqual(rounding_difference(reference, accelerated), (255, 2/300))
+
+    def test_cleanup_keeps_shared_objects_and_rejects_changed_archive(self):
+        from unittest.mock import Mock, patch
+        from drive_retention import plan_cleanup, trash_prepared
+
+        title, shared, obsolete = "a"*12, "b"*64, "c"*64
+        latest = {"files": [
+            {"path": f"manga/{title}/downloads/1/001.png", "sha256": obsolete, "bytes": 99},
+            {"path": f"manga/{title}/downloads/1/002.png", "sha256": shared},
+            {"path": "manga/active/source/1/page.png", "sha256": shared},
+        ]}
+        selected, compacted = plan_cleanup({"latest": latest}, [title], set(), set(), set())
+        self.assertEqual(set(selected), {obsolete})
+        self.assertEqual(len(compacted["latest"]["files"]), 2)
+        self.assertFalse(plan_cleanup({"latest": latest}, [title], {obsolete}, set(), set())[0])
+
+        drive, checkpoint = Mock(), Mock()
+        drive.get.return_value = b'{"manifest_sha256":"changed"}'
+        plan = {"source_pointers": {"previous": "old", "latest": "old"},
+                "new_pointers": {"previous": "new", "latest": "new"}}
+        with patch("drive_retention.load_manifest"):
+            with self.assertRaisesRegex(RuntimeError, "pointer changed"):
+                trash_prepared(drive, plan, self.root, checkpoint)
+        drive.run.assert_not_called()
+        checkpoint.assert_not_called()
+
+    def test_drive_rebalance_selects_unique_old_unpinned_manifests(self):
+        from datetime import datetime, timezone
+        from drive_rebalance import choose_manifests
+
+        cutoff = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        def row(letter, size, day=17):
+            return {"Name": letter*64+".json", "Size": size, "ModTime": f"2026-11-{day}T00:00:00Z"}
+        rows = [row("a", 90), row("b", 80), row("b", 80), row("c", 70, 22), row("d", 10), row("e", 15)]
+        self.assertEqual(choose_manifests(rows, {"a"*64}, 22, cutoff), ["e"*64+".json", "d"*64+".json"])
+        with self.assertRaises(ValueError):
+            choose_manifests(rows, {"a"*64}, 26, cutoff)
+
+    def test_new_upscaler_adopts_unstarted_titles_and_preserves_existing_renders(self):
+        from cloud_production import ANIME_UPSCALE, upscale_id, upgrade_unstarted_upscaling
+
+        path = self.root/"upscale.sqlite"
+        payload = json.dumps({"production": True, "upscale_profiles": [2]})
+        unstarted = json.dumps({"production": False, "upscale_profiles": [2]})
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript((Path(__file__).parent/"cloud"/"schema.sql").read_text(encoding="utf-8"))
+            db.executemany("INSERT INTO task(id,kind,payload,state,updated,due) VALUES(?,?,?,?,0,0)", [
+                ("new", "archive_catalog", unstarted, "done"),
+                ("current", "archive_catalog", payload, "done"),
+                ("legacy-upscale", "colab_upscale", "{}", "paused"),
+                ("accepted-render", "render_written", "{}", "done"),
+            ])
+            db.execute("INSERT INTO control VALUES('project:new','paused')")
+            db.executemany("INSERT INTO project_task VALUES(?,?)",[("new","legacy-upscale"),("current","accepted-render")])
+        self.assertEqual(upgrade_unstarted_upscaling(path),1)
+        self.assertEqual(upgrade_unstarted_upscaling(path),0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT json_extract(payload,'$.upscale_model') FROM task WHERE id='new'").fetchone()[0],ANIME_UPSCALE)
+            self.assertEqual(db.execute("SELECT json_extract(payload,'$.production') FROM task WHERE id='new'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT payload FROM task WHERE id='current'").fetchone()[0],payload)
+            self.assertEqual(db.execute("SELECT state FROM task WHERE id='legacy-upscale'").fetchone()[0],"archived")
+            self.assertEqual(db.execute("SELECT value FROM control WHERE name='project:new'").fetchone()[0],"paused")
+        self.assertNotEqual(upscale_id(["a"*64],2,None),upscale_id(["a"*64],2,ANIME_UPSCALE))
+
+    def test_media_moves_to_a_healthy_drive_and_follows_its_receipt(self):
+        import os
+        from unittest.mock import patch
+        from cloud_media import Archive, checksum
+
+        video = self.root/"video.mp4"
+        video.write_bytes(b"video bytes")
+        credentials = {"MANGA_RCLONE_CONFIG":"source", "MANGA_RCLONE_CONFIG_2":"old",
+                       "MANGA_RCLONE_CONFIG_3":"next", "MANGA_DRIVE_REMOTE_2":"old:","MANGA_DRIVE_REMOTE_3":"next:"}
+
+        def transfer(archive, _config, args, timeout=600):
+            if args[0]=="about":
+                return json.dumps({"free":0 if archive.dest==2 else 4*1024**3})
+            self.assertEqual(archive.dest,3)
+            if args[0]=="lsjson":
+                return json.dumps({"Size":video.stat().st_size,"ID":"saved","Hashes":{"md5":checksum(video,"md5")}})
+            if args[1].startswith("next:"):
+                Path(args[2]).write_bytes(video.read_bytes())
+            return b""
+
+        with patch.dict(os.environ,credentials), patch.object(Archive,"call",transfer):
+            source = Archive(self.root,2)
+            receipt = source.put_video(video,"parts")
+            self.assertEqual(receipt["storage_slot"],3)
+            saved = source.get_output("parts",receipt,self.root/"retrieved.mp4",".mp4")
+            self.assertEqual(saved.read_bytes(),video.read_bytes())
+            page = source.get_page({"archive":"vnext","drive_slot":3,"sha256":receipt["sha256"]},
+                                   self.root/"retrieved.png")
+            self.assertEqual(page.read_bytes(),video.read_bytes())
+
+    def test_recovery_and_automatic_private_upload_are_idempotent(self):
+        from cloud_production import queue_private_exports, recover_known_holds
+
+        path = self.root/"publishing.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript((Path(__file__).parent/"cloud"/"schema.sql").read_text(encoding="utf-8"))
+            records=[("part","assemble_written",{"part":"part-003","drive_slot":2,"title":"Story"},"done",
+                      {"storage_slot":3,"drive_file_id":"file","sha256":"a"*64}),
+                     ("writer","write_unit",{},"review",{"reason":"Writer validation recovery exhausted for unit: source commentary in narration"}),
+                     ("part-two","assemble_written",{},"review",{"reason":"Destination Drive has insufficient room including the 1 GiB reserve."})]
+            db.executemany("INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)",
+                           ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in records))
+            db.execute("INSERT INTO project_task VALUES('project','part')")
+        self.assertEqual(recover_known_holds(path),2)
+        self.assertEqual(recover_known_holds(path),0)
+        self.assertEqual(queue_private_exports(path),1)
+        self.assertEqual(queue_private_exports(path),0)
+        with closing(sqlite3.connect(path)) as db:
+            raw=db.execute("SELECT payload FROM task WHERE kind='publish_private'").fetchone()[0]
+            self.assertEqual(json.loads(raw),{"drive_slot":3,"title":"Story | Part 3"})
+
+    def test_part_messages_keep_the_previous_cut_and_omit_next_part_on_final(self):
+        from editorial import DEFAULT_EDITORIAL, part_messages, recap_tail
+
+        tail=recap_tail({"text":"At the gates, a carriage stopped. Rishe opened the door. Arnold waited outside."})
+        first=part_messages(DEFAULT_EDITORIAL,"",False)
+        second=part_messages({**DEFAULT_EDITORIAL,"credits":"Thanks, Alex."},tail,True)
+        self.assertEqual(first["opening"],"")
+        self.assertIn("next part",first["closing"])
+        self.assertIn("Rishe opened the door. Arnold waited outside.",second["opening"])
+        self.assertIn("Thanks, Alex.",second["closing"])
+        self.assertNotIn("next part",second["closing"])
+
+    def test_archived_cleanup_only_selects_exclusive_intermediates(self):
+        from project_retention import cleanup_project
+
+        path=self.root/"cleanup.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript((Path(__file__).parent/"cloud"/"schema.sql").read_text(encoding="utf-8"))
+            discard, shared, output="a"*64,"b"*64,"c"*64
+            album={"artifacts":[{"sha256":h,"object":f"objects/{h[:2]}/{h[2:]}","bytes":50}
+                                for h in (discard,shared)]}
+            items=[("source","colab_download",album),("other","read_page",{"sha256":shared}),
+                   ("mine","read_page",{"sha256":discard}),("part","assemble_written",{"sha256":output})]
+            db.executemany("INSERT INTO task(id,kind,state,payload,result,due,updated) VALUES(?,?,'done',?,?,0,0)",
+                           ((key,kind,'{"drive_slot":2}',json.dumps(result)) for key,kind,result in items))
+            db.executemany("INSERT INTO project_task VALUES(?,?)",[("archive",unit) for unit in ('source','mine','part')]+[("keep","other")])
+            db.execute("INSERT INTO control VALUES('project:archive','archived')")
+        preview=cleanup_project(path,"archive",None,None)
+        self.assertEqual((preview['count'],preview['bytes']),(1,50))
+        with self.assertRaises(ValueError):
+            cleanup_project(path,"archive","wrong preview",lambda:None)
+
+    @unittest.skipUnless(importlib.util.find_spec("cv2"), "Video dependency is absent")
+    def test_anime_area_proxy_neutralizes_only_monochrome_pages(self):
+        from PIL import Image
+        from cloud_camera import prefilter_pages
+
+        shots = []
+        for name in ("black-and-white", "color"):
+            source = self.root/(name+".png")
+            Image.new("RGB",(64,64),(245,238,220)).save(source)
+            shots.append({"page_id":name,"source_path":str(source),"initial":{"z":1},"moves":[]})
+        camera = {"config":{"height":32},"shots":shots}
+        prefilter_pages(camera,self.root,area_only=True,monochrome_pages={"black-and-white"})
+        for shot,mode in zip(shots,("L","RGB")):
+            with Image.open(shot["source_path"]) as proxy:
+                self.assertEqual(proxy.size,(40,40))
+                self.assertEqual(proxy.mode,mode)
+
+if __name__ == "__main__":
+    unittest.main()

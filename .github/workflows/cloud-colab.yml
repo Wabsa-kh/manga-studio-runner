@@ -1,0 +1,60 @@
+name: VNext Colab tasks
+on:
+  schedule:
+    - cron: '19 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: Assigned profile set
+        type: choice
+        options: [alternate-2, alternate-3, alternate-4, alternates-2-and-3, all-configured]
+        default: alternate-2
+permissions:
+  contents: read
+jobs:
+  colab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: vnext-colab-profile-${{ matrix.profile }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON((github.event_name == 'schedule' || inputs.profiles == 'all-configured') && '[2,3,4]' || inputs.profiles == 'alternates-2-and-3' && '[2,3]' || inputs.profiles == 'alternate-3' && '[3]' || inputs.profiles == 'alternate-4' && '[4]' || '[2]') }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: Wabsa-kh/manga-studio
+          ref: 2dfab892457e667e3f9f98f16a6c3a8558e5f8db
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Colab and Drive tools
+        run: |
+          python -m pip install --disable-pip-version-check --retries 2 requests google-colab-cli==0.8.0
+          python legacy/scripts/install_media.py rclone
+      - name: Process assigned Colab tasks
+        env:
+          STUDIO_URL: ${{ vars.STUDIO_URL }}
+          STUDIO_WORKER_TOKEN: ${{ secrets.STUDIO_WORKER_TOKEN }}
+          STUDIO_SLOT: ${{ matrix.profile }}
+          STUDIO_COLAB_PROFILE: ${{ matrix.profile }}
+          STUDIO_KINDS: colab_download,colab_upscale,colab_discover
+          STUDIO_ACTIVE_MINUTES: 55
+          MODEL_CREDENTIALS_JSON: ${{ secrets.MODEL_CREDENTIALS_JSON }}
+          MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
+          MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}
+          MANGA_RCLONE_CONFIG_3: ${{ secrets.MANGA_RCLONE_CONFIG_3 }}
+          MANGA_RCLONE_CONFIG_4: ${{ secrets.MANGA_RCLONE_CONFIG_4 }}
+          MANGA_DRIVE_REMOTE_2: ${{ vars.MANGA_DRIVE_REMOTE_2 }}
+          MANGA_DRIVE_REMOTE_3: ${{ vars.MANGA_DRIVE_REMOTE_3 }}
+          MANGA_DRIVE_REMOTE_4: ${{ vars.MANGA_DRIVE_REMOTE_4 }}
+          COLAB_ADC_JSON_2: ${{ secrets.COLAB_ADC_JSON_2 }}
+          COLAB_ADC_JSON_3: ${{ secrets.COLAB_ADC_JSON_3 }}
+          COLAB_ADC_JSON_4: ${{ secrets.COLAB_ADC_JSON_4 }}
+          PYTHONPATH: ${{ github.workspace }}/legacy
+        run: python -u cloud_runner.py

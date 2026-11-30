@@ -1,0 +1,185 @@
+"""Dispatch a single assigned task to an independently authorized Colab runtime."""
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+RENDER_UNAVAILABLE = 76
+RENDER_KINDS = {"render_written", "render_legacy"}
+
+class ColabIssue(Exception):
+    def __init__(self,message,retryable=False):
+        super().__init__(message)
+        self.retryable=retryable
+
+def process(task,cloud,render_slot=0):
+    body=json.loads(task["payload"])
+    stage=task["kind"]
+    rendering=stage in RENDER_KINDS
+    slot=render_slot if rendering else int(body["colab_slot"])
+    target=int(body["drive_slot"])
+    suffix="" if slot==1 else f"_{slot}"
+    adc=os.environ.get("COLAB_ADC_JSON"+suffix)
+    source=os.environ.get("MANGA_RCLONE_CONFIG")
+    target_conf=os.environ.get(f"MANGA_RCLONE_CONFIG_{target}")
+    target_name=os.environ.get(f"MANGA_DRIVE_REMOTE_{target}")
+    if not all((adc,source,target_conf,target_name)):
+        if rendering:
+            return "deferred",{"reason":"The selected Colab or Drive profile is unavailable.","colab_render_unavailable":True},60
+        return "review",{"reason":"The assigned Colab or Drive profile is not configured."},0
+    root=Path(__file__).resolve().parent
+    legacy=root/"legacy";session="vnext-"+hashlib.sha256((task["id"]+task["lease"]).encode()).hexdigest()[:14]
+    stable_receipt=hashlib.sha256(task["id"].encode()).hexdigest()
+    receipt_path=f"{target_name}manga-studio-vnext/receipts/{stable_receipt}.json"
+    lease={"id":task["id"],"lease":task["lease"]}
+    def pulse(percent):cloud("/worker/heartbeat",{**lease,"progress":percent})
+    try:
+        with tempfile.TemporaryDirectory(prefix="manga-vnext-colab-") as temp:
+            work=Path(temp)
+            job={"kind":stage,"body":body,"source_config":source,"dest_config":target_conf,
+                 "dest_remote":target_name,"receipt":stable_receipt,"task":task["id"]}
+            if rendering:
+                job["inputs"]=task.get("inputs",[])
+                job["colab_slot"]=slot
+            if rendering or stage=="colab_upscale":
+                job["drives"]={str(number):{"config":os.environ[f"MANGA_RCLONE_CONFIG_{number}"],
+                                            "remote":os.environ[f"MANGA_DRIVE_REMOTE_{number}"]}
+                               for number in range(2,9) if os.environ.get(f"MANGA_RCLONE_CONFIG_{number}")
+                               and os.environ.get(f"MANGA_DRIVE_REMOTE_{number}")}
+            secure={"adc.json":adc,"target.conf":target_conf,"job.json":json.dumps(job)}
+            for name,value in secure.items():
+                file=work/name
+                file.write_text(value,encoding="utf-8");file.chmod(0o600)
+            def receipt():
+                try:
+                    result=subprocess.run(["rclone","--config",str(work/"target.conf"),"cat",receipt_path,
+                        "--retries","1","--contimeout","10s","--timeout","30s"],capture_output=True,timeout=90)
+                except subprocess.TimeoutExpired as exc:
+                    raise ColabIssue("Drive receipt lookup timed out.",True) from exc
+                if result.returncode:
+                    detail=result.stderr.decode(errors="replace").lower()
+                    if "not found" in detail:return None
+                    raise ColabIssue("Drive receipt lookup failed on the assigned destination.",True)
+                document=json.loads(result.stdout)
+                if document.get("task")!=task["id"]:
+                    raise ColabIssue("Unexpected Colab receipt for this task.")
+                if rendering:
+                    media=document.get("render",{})
+                    digest=media.get("sha256", "")
+                    if (media.get("unit")!=body["unit"] or not re.fullmatch(r"[0-9a-f]{64}",digest)
+                            or (media.get("source")!="legacy" and media.get("object")!=f"renders/{digest[:2]}/{digest}.mp4")
+                            or (stage=="render_written" and (media.get("width"),media.get("height"),media.get("fps"))!=(1920,1080,"30/1"))):
+                        raise ColabIssue("Unexpected video metadata in Colab's render receipt.")
+                    print(f"Verified Colab render of {body['unit']} (slot {media.get('colab_slot',slot)}, "
+                          f"encoder {media.get('encoder','archive or earlier render')}). "
+                          f"{media.get('timings_seconds',{})}",flush=True)
+                    if media.get("encoder_check"):
+                        print("T4 comparison:", json.dumps(media["encoder_check"]), flush=True)
+                    if media.get("camera_check"):
+                        print(f"Camera {media['camera_backend']}: {json.dumps(media['camera_check'])}", flush=True)
+                    return media
+                if not document.get("chapters" if stage=="colab_discover" else "artifacts"):
+                    raise ColabIssue("Unexpected Colab receipt for this task.")
+                if stage=="colab_upscale" and document.get("upscale_model")!=body.get("upscale_model"):
+                    raise ColabIssue("Upscale receipt belongs to a different model.")
+                return document
+            previous=receipt()
+            if previous:return "done",previous,0
+            with zipfile.ZipFile(work/"pipeline.zip","w",zipfile.ZIP_DEFLATED) as bundle:
+                for module in (legacy/"manga_bot").glob("*.py"):bundle.write(module,"manga_bot/"+module.name)
+                if rendering or stage=="colab_upscale":
+                    bundle.write(root/"animevideo_upscale.py","animevideo_upscale.py")
+                if stage=="colab_upscale":
+                    bundle.write(root/"cloud_media.py","cloud_media.py")
+                if rendering:
+                    for module in legacy.glob("*.py"):
+                        if not module.name.startswith("test_"):
+                            bundle.write(module,module.name)
+                    bundle.write(legacy/"manga_bot"/"requirements.txt","requirements.txt")
+                    bundle.write(legacy/"narration_style.txt","narration_style.txt")
+                    for name in ("cloud_media.py","cloud_render.py","cloud_written_media.py","cloud_camera.py",
+                                 "cloud_camera_cuda.py","render_tasks.py","store.py","editorial.py"):
+                        bundle.write(root/name,name)
+                else:
+                    bundle.write(legacy/"series_inventory.py","series_inventory.py")
+            env={**os.environ,"GOOGLE_APPLICATION_CREDENTIALS":str(work/"adc.json")}
+            def command(parts,timeout=180):
+                try:
+                    result=subprocess.run(["colab","--auth","adc",*parts],env=env,
+                        capture_output=True,timeout=timeout)
+                except subprocess.TimeoutExpired as exc:
+                    raise ColabIssue(f"Colab {parts[0]} timed out.",True) from exc
+                if result.returncode:
+                    loc=(result.stdout+result.stderr).decode(errors="replace").lower()
+                    retry=any(m in loc for m in ("429","503","connection was lost","capacity","temporarily","resource_exhausted","timed out","no available gpu"))
+                    if any(m in loc for m in ("rate limit","ratelimit","quota exceeded")):
+                        raise ColabIssue("Assigned cloud storage or runtime is rate-limited.",True)
+                    raise ColabIssue(f"Colab {parts[0]} failed on assigned profile.",retry)
+                return result.stdout.decode(errors="replace")
+            problem=None
+            started=False
+            review=None
+            storage_hold=False
+            interrupted=False
+            def interrupt(_signal,_frame):
+                nonlocal interrupted
+                interrupted=True
+                raise ColabIssue("The Colab render reached the production shutdown window.",True)
+            def stop_session(timeout):
+                try:command(["stop","-s",session],timeout)
+                except ColabIssue:pass
+            previous_handler=signal.signal(signal.SIGTERM,interrupt) if rendering else None
+            try:
+                if rendering:
+                    print(f"Requesting a T4 for {body['unit']} on Colab slot {slot}.",flush=True)
+                    try:
+                        command(["new","-s",session,"--gpu","T4"],90)
+                    except ColabIssue:
+                        if interrupted:
+                            raise
+                        stop_session(20)
+                        session+="-cpu"
+                        print(f"T4 unavailable on slot {slot}. Starting a CPU render for {body['unit']}.",flush=True)
+                        command(["new","-s",session],200)
+                    else:
+                        job["accelerator"]="T4"
+                        (work/"job.json").write_text(json.dumps(job),encoding="utf-8")
+                else:
+                    command(["new","-s",session,*(["--gpu","T4"] if stage=="colab_upscale" else [])],200)
+                started=True
+                pulse(20)
+                command(["upload","-s",session,str(work/"pipeline.zip"),"/content/vnext-pipeline.zip"])
+                command(["upload","-s",session,str(work/"job.json"),"/content/vnext-job.json"])
+                pulse(40)
+                stdout=command(["exec","-s",session,"-f",str(root/"colab_task_payload.py"),"--timeout","0"],3900 if rendering else 1800)
+                storage_hold=any(line.startswith("STUDIO_STORAGE_HOLD") for line in stdout.splitlines())
+                if rendering:
+                    review=next((line.split("STUDIO_RENDER_HOLD ",1)[1] for line in stdout.splitlines()
+                                 if line.startswith("STUDIO_RENDER_HOLD ")),None)
+                pulse(90)
+            except ColabIssue as exc:
+                problem=exc
+            finally:
+                if rendering:
+                    signal.signal(signal.SIGTERM,previous_handler)
+                stop_session(25 if rendering else 80)
+            if review:return "review",{"reason":str(json.loads(review))[:240]},0
+            if storage_hold:return "deferred",{"reason":"Registered output Drives are full or unavailable."},3600
+            artifact=receipt()
+            if artifact:return "done",artifact,0
+            profiles=body.get("upscale_profiles" if stage=="colab_upscale" else "download_profiles",[])
+            if problem and not started and not rendering and len(profiles)>1:
+                attempted=set(body.get("failed_colab_slots", ())) | {slot}
+                more=any(candidate not in attempted for candidate in profiles)
+                return "deferred",{"reason":str(problem), "rotate_colab": True},60 if more else 900
+            if problem:raise problem
+            raise ColabIssue("The runtime returned without a verified output receipt.")
+    except ColabIssue as exc:
+        if rendering:
+            return "deferred",{"reason":str(exc),"colab_render_unavailable":True},60
+        return ("deferred",{"reason":str(exc)},900) if exc.retryable else ("review",{"reason":str(exc)},0)
