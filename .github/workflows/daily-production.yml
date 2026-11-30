@@ -35,7 +35,7 @@ on:
       production_minutes:
         description: Minutes to accept new work (20–300). Active video work can get up to 30 extra minutes.
         type: number
-        default: 40
+        default: 100
       render_backend:
         description: Where to render the video clips
         type: choice
