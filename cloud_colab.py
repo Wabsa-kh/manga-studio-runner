@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -13,9 +14,21 @@ RENDER_UNAVAILABLE = 76
 RENDER_KINDS = {"render_written", "render_legacy"}
 
 class ColabIssue(Exception):
-    def __init__(self,message,retryable=False):
+    def __init__(self,message,retryable=False,gpu_cooldown=600):
         super().__init__(message)
         self.retryable=retryable
+        self.gpu_cooldown=gpu_cooldown
+
+
+def gpu_start_hold(reason):
+    """Return safe diagnostics without exposing Colab command output."""
+    lower=reason.lower()
+    if any(word in lower for word in ("invalid_grant", "refresherror", "unauthenticated", "unauthorized", "401")):
+        return "Colab profile authentication failed while starting the T4.", 3600
+    if any(word in lower for word in ("400", "403", "quota", "entitlement", "resource_exhausted", "no available gpu")):
+        return "Colab declined T4 allocation for this profile.", 1800
+    return "Colab could not start a T4 on this profile.", 600
+
 
 def process(task,cloud,render_slot=0):
     body=json.loads(task["payload"])
@@ -116,6 +129,9 @@ def process(task,cloud,render_slot=0):
                     raise ColabIssue(f"Colab {parts[0]} timed out.",True) from exc
                 if result.returncode:
                     loc=(result.stdout+result.stderr).decode(errors="replace").lower()
+                    if stage=="colab_upscale" and parts[0]=="new":
+                        message,cooldown=gpu_start_hold(loc)
+                        raise ColabIssue(message,True,cooldown)
                     retry=any(m in loc for m in ("429","503","connection was lost","capacity","temporarily","resource_exhausted","timed out","no available gpu"))
                     if any(m in loc for m in ("rate limit","ratelimit","quota exceeded")):
                         raise ColabIssue("Assigned cloud storage or runtime is rate-limited.",True)
@@ -126,6 +142,8 @@ def process(task,cloud,render_slot=0):
             review=None
             storage_hold=False
             interrupted=False
+            startup=time.monotonic()
+            startup_seconds=None
             def interrupt(_signal,_frame):
                 nonlocal interrupted
                 interrupted=True
@@ -152,6 +170,7 @@ def process(task,cloud,render_slot=0):
                 else:
                     command(["new","-s",session,*(["--gpu","T4"] if stage=="colab_upscale" else [])],200)
                 started=True
+                startup_seconds=round(time.monotonic()-startup,1)
                 pulse(20)
                 command(["upload","-s",session,str(work/"pipeline.zip"),"/content/vnext-pipeline.zip"])
                 command(["upload","-s",session,str(work/"job.json"),"/content/vnext-job.json"])
@@ -167,12 +186,21 @@ def process(task,cloud,render_slot=0):
             finally:
                 if rendering:
                     signal.signal(signal.SIGTERM,previous_handler)
-                stop_session(25 if rendering else 80)
+                if stage!='colab_upscale':
+                    stop_session(25 if rendering else 80)
+                elif started or (problem and 'timed out' in str(problem)):
+                    stop_session(45 if started else 25)
             if review:return "review",{"reason":str(json.loads(review))[:240]},0
             if storage_hold:return "deferred",{"reason":"Registered output Drives are full or unavailable."},3600
-            artifact=receipt()
-            if artifact:return "done",artifact,0
             profiles=body.get("upscale_profiles" if stage=="colab_upscale" else "download_profiles",[])
+            if problem and not started and stage=="colab_upscale":
+                return "deferred",{"reason":str(problem),"gpu_cooldown":problem.gpu_cooldown,
+                                   "rotate_colab":len(profiles)>1},60
+            artifact=receipt()
+            if artifact:
+                if stage=='colab_upscale' and startup_seconds is not None:
+                    artifact.setdefault('timings_seconds',{})['runtime_start']=startup_seconds
+                return "done",artifact,0
             if problem and not started and not rendering and len(profiles)>1:
                 attempted=set(body.get("failed_colab_slots", ())) | {slot}
                 more=any(candidate not in attempted for candidate in profiles)

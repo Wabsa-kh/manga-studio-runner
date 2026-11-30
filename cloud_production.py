@@ -49,6 +49,7 @@ def recover_known_holds(queue):
           (kind IN ('assemble_written','assemble_legacy','render_written','render_legacy','tts') AND
            (json_extract(result,'$.reason') LIKE '%insufficient room including the 1 GiB reserve%'
             OR json_extract(result,'$.reason') LIKE 'The selected Drive needs%GiB free%'))
+          OR (kind='colab_upscale' AND json_extract(result,'$.reason')='The runtime returned without a verified output receipt.')
           OR (kind IN ('read_page','write_unit','tts','render_written','assemble_written')
             AND json_extract(result,'$.reason')='Worker error: TimeoutExpired'
             AND (kind<>'read_page' OR EXISTS(SELECT 1 FROM project_task p WHERE task_id=task.id AND NOT EXISTS(

@@ -25,7 +25,7 @@ from desktop_projects import assign_projects
 from cloud_colab import RENDER_KINDS, RENDER_UNAVAILABLE
 from cloud_keys import KEY_SWEEP_EXHAUSTED
 from cloud_media import MediaBlocked
-from hosted_resources import configured_slots, place_intake
+from hosted_resources import balance_upscale_queue, configured_slots, place_intake
 
 ROOT = Path(__file__).resolve().parent
 OBJECT = "manga-studio-vnext/hosted-production/queue.sqlite.aes"
@@ -394,6 +394,7 @@ def hosted(minutes):
                 now=time.time()
                 if now-last_plan>=45:
                     assign_projects(queue)
+                    balance_upscale_queue(queue, colab_slots)
                     save_release_plans(queue, reconcile(cloud))
                     assign_projects(queue)
                     if auto_publish and queue_private_exports(queue):

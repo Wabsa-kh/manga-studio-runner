@@ -405,7 +405,7 @@ def main():
         lease={"id":task["id"],"lease":task["lease"]}
         def heartbeat():
             while not stopped.wait(30):
-                try:cloud("/worker/heartbeat",{**lease,"progress":25})
+                try:cloud("/worker/heartbeat",{**lease,"progress":0 if task['kind']=='colab_upscale' else 25})
                 except (OSError, CloudCapacityHold):break
         pulse=threading.Thread(target=heartbeat,daemon=True);pulse.start()
         try:

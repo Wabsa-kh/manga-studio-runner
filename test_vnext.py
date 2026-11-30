@@ -84,6 +84,24 @@ class StoreTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM task").fetchone()[0], 1)
 
+    def test_upscale_backlog_uses_registered_slots_and_avoids_gpu_holds(self):
+        from hosted_resources import balance_upscale_queue
+
+        path=self.root/'gpu.sqlite'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(Path('cloud/schema.sql').read_text(encoding='utf-8'))
+            db.execute("INSERT INTO control VALUES('colab-gpu:2',CAST(unixepoch()+1800 AS TEXT))")
+            old='{ "colab_slot":2,"upscale_profiles":[2,3] }'
+            for index,state in enumerate(('queued','queued','running')):
+                db.execute("INSERT INTO task(id,kind,state,payload,due,updated) VALUES(?,'colab_upscale',?,?,0,0)",
+                           (f'batch{index}',state,old))
+        balance_upscale_queue(path,[2,3,4])
+        with closing(sqlite3.connect(path)) as db:
+            batches=[json.loads(row[0]) for row in db.execute('SELECT payload FROM task ORDER BY id')]
+        self.assertEqual([batch['colab_slot'] for batch in batches],[3,4,2])
+        self.assertEqual(batches[0]['upscale_profiles'],[2,3,4])
+        self.assertEqual(batches[2]['upscale_profiles'],[2,3])
+
     def test_parallel_disjoint_chapters_and_dependency(self):
         a = self.store.enqueue("chapter:1", "download", {})
         b = self.store.enqueue("chapter:2", "download", {})

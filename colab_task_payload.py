@@ -3,12 +3,15 @@ import hashlib
 from importlib.util import find_spec
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
+started=time.monotonic()
 ROOT=Path("/content/vnext")
 ROOT.mkdir(exist_ok=True)
 with zipfile.ZipFile("/content/vnext-pipeline.zip") as bundle:bundle.extractall(ROOT)
@@ -85,13 +88,22 @@ if rendering:
 from PIL import Image
 if stage=="colab_upscale":
  from manga_bot.upscale import run,verify
+ timings={"bootstrap":round(time.monotonic()-started,1)}
  hashes=body.get("inputs") or [body["sha256"]]
+ if not hashes or any(not re.fullmatch(r"[a-f0-9]{64}",h) for h in hashes):raise RuntimeError("Invalid source checksums")
+ begin=time.monotonic()
+ src="dest" if "inputs" in body and body.get("input_archive")!="legacy" else "source"
+ remote=job["dest_remote"]+"manga-studio-vnext" if src=="dest" else "gdrive:manga-studio"
+ fetch=ROOT/"upscale-inputs";fetch.mkdir(exist_ok=True)
+ listing=ROOT/"upscale-inputs.txt"
+ listing.write_text("".join(f"{h[:2]}/{h[2:]}\n" for h in dict.fromkeys(hashes)))
+ rclone(src,"copy",f"{remote}/objects",fetch,"--files-from-raw",listing,"--no-traverse","--transfers","5","--checkers","5")
+ if any(digest(fetch/h[:2]/h[2:])!=h for h in set(hashes)):raise RuntimeError("Source checksum mismatch")
  for i,h in enumerate(hashes,1):
   incoming=source/f"{i:03}.png"
-  src="dest" if "inputs" in body and body.get("input_archive")!="legacy" else "source"
-  remote=job["dest_remote"]+"manga-studio-vnext" if src=="dest" else "gdrive:manga-studio"
-  rclone(src,"copyto",f"{remote}/objects/{h[:2]}/{h[2:]}",incoming)
-  if digest(incoming)!=h:raise RuntimeError("Source checksum mismatch")
+  os.link(fetch/h[:2]/h[2:],incoming)
+ timings["download"]=round(time.monotonic()-begin,1)
+ begin=time.monotonic()
  flags={}
  model=body.get("upscale_model")
  if model:
@@ -100,6 +112,7 @@ if stage=="colab_upscale":
   flags=run_animevideo(source,output,ROOT)
  else:
   run(source,output,ROOT,mode="bw")
+ timings["upscale"]=round(time.monotonic()-begin,1)
  files=[]
  for i,h in enumerate(hashes,1):
   file=output/f"{i:03}.png"
@@ -153,6 +166,7 @@ for file in files:
  if not path.exists():os.link(file,path)
  artifacts.append({"name":file.name,"sha256":h,"bytes":file.stat().st_size,"object":f"objects/{h[:2]}/{h[2:]}"})
 if stage=="colab_upscale":
+ begin=time.monotonic()
  from cloud_media import Archive, RESERVE, StorageHold
  slot=configure_drives()
  try:
@@ -166,6 +180,8 @@ if stage=="colab_upscale":
   if model:artifact["monochrome"]=flags[artifact["name"]]
  target_storage.call(target_storage.target,["copy",str(objects),target_storage.destination+"/objects",
                      "--immutable","--checksum","--fast-list","--tpslimit","4"],900)
+ timings["upload"]=round(time.monotonic()-begin,1)
+ extra["timings_seconds"]=timings
 else:
  rclone("dest","copy",objects,dest+"/objects","--immutable","--checksum","--fast-list")
 receipt=ROOT/"result.json"

@@ -302,10 +302,13 @@ async function handle(req,env,ctx) {
    OR (json_extract(result,'$.error')='Lease expired repeatedly'
       AND (SELECT count(*) FROM request_usage WHERE task_id=task.id AND (status='unknown' OR settled IS NULL))=1
       AND EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)))`;
+ const gpuAvailable=`AND (task.kind<>'colab_upscale' OR NOT EXISTS(SELECT 1 FROM control
+   WHERE name='colab-gpu:'||json_extract(task.payload,'$.colab_slot') AND CAST(value AS INTEGER)>unixepoch()))`;
  if(path==="/worker/ready"){
   const rows=await db.prepare(`SELECT kind,CAST(json_extract(payload,'$.colab_slot') AS INTEGER) AS profile,count(*) AS count FROM task
     WHERE (((state='queued' AND due<=?) OR (state='running' AND expires<=?)) AND attempts<3 OR (${recoverableGeneration}))
       ${env.DESKTOP?projectGate:""}
+      ${gpuAvailable}
       AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
       AND NOT EXISTS(SELECT 1 FROM dependency dep JOIN task needed ON needed.id=dep.prerequisite
         WHERE dep.task_id=task.id AND needed.state!='done'
@@ -642,6 +645,7 @@ async function handle(req,env,ctx) {
                              WHERE dep.task_id=task.id AND needed.state!='done'
                                AND NOT (task.kind IN ('write_unit','render_written') AND needed.kind='read_page' AND needed.state='omitted'))
               AND (kind NOT LIKE 'colab_%' OR json_extract(payload,'$.colab_slot')=?)
+              ${gpuAvailable}
               AND attempts<3 AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1') AND kind IN (${marks}) ${env.DESKTOP?projectGate:""} ORDER BY priority,due,id LIMIT 1) RETURNING id,kind,payload,lease,attempts`)
     .bind(d.worker,token,t+150,t,t,t,Number(d.profile)||0,...d.kinds).first();
   if(row){
@@ -708,6 +712,13 @@ async function handle(req,env,ctx) {
        WHERE EXISTS(SELECT 1 FROM task WHERE id=? AND lease=? AND state='running' AND expires>?)`)
        .bind(spec.drive_slot,t,t,chapterKey,compact(d.result.artifacts),d.id,d.lease,t));
    }
+  }
+  if(state==="queued" && [600,1800,3600].includes(d.result?.gpu_cooldown)){
+   statements.push(db.prepare(`INSERT INTO control(name,value)
+      SELECT 'colab-gpu:'||json_extract(payload,'$.colab_slot'),CAST(? AS TEXT) FROM task
+      WHERE id=? AND lease=? AND state='running' AND expires>? AND kind='colab_upscale'
+      ON CONFLICT(name) DO UPDATE SET value=CAST(max(CAST(control.value AS INTEGER),CAST(excluded.value AS INTEGER)) AS TEXT)`)
+    .bind(t+d.result.gpu_cooldown,d.id,d.lease,t));
   }
   if(state==="queued" && d.result?.rotate_colab===true){
    const parent=await db.prepare("SELECT payload FROM task WHERE id=? AND lease=? AND state='running' AND expires>? AND kind IN ('colab_download','colab_discover','colab_upscale')")
