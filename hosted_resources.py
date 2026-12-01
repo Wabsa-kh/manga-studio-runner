@@ -56,6 +56,35 @@ def balance_upscale_queue(queue, slots):
                 changes.append((json.dumps(spec),task))
         db.executemany("UPDATE task SET payload=? WHERE id=? AND state='queued'",changes)
 
+def apply_upscale_mode(queue, project):
+    """Hold unused work and resume it if the owner turns the same mode back on."""
+    with closing(sqlite3.connect(queue, timeout=8)) as db, db:
+        row=db.execute("SELECT json_array_length(payload,'$.upscale_profiles') FROM task WHERE id=?",(project,)).fetchone()
+        if not row:
+            return 0
+        enabled=bool(row[0])
+        changes=0
+        rows=db.execute("""WITH RECURSIVE frozen(id) AS (
+             SELECT id FROM task WHERE kind IN ('assemble_written','assemble_legacy')
+             UNION SELECT dependency.prerequisite FROM dependency JOIN frozen ON dependency.task_id=frozen.id
+            ) SELECT t.id,t.kind,t.state,json_extract(t.payload,'$.upscale'),json_extract(t.result,'$.upscale_setting_held')
+            FROM task t JOIN project_task p ON t.id=p.task_id WHERE p.project=?
+            AND t.kind IN ('colab_upscale','render_written') AND t.id NOT IN (SELECT id FROM frozen)
+            AND NOT EXISTS(SELECT 1 FROM project_task x WHERE x.task_id=t.id AND x.project<>?)
+            AND (t.state IN ('queued','review','paused','archived') OR (t.state='running' AND t.expires<=unixepoch()))""",
+            (project,project)).fetchall()
+        for task,kind,state,upscale,held in rows:
+            if enabled != bool(kind=='colab_upscale' or upscale):
+                if state!='archived':
+                    db.execute("""UPDATE task SET state='archived',lease=NULL,expires=NULL,updated=unixepoch(),
+                        result=json_set(coalesce(result,'{}'),'$.upscale_setting_held',1) WHERE id=?""",(task,))
+                    changes+=1
+            elif state=='archived' and held:
+                db.execute("""UPDATE task SET state='queued',attempts=0,lease=NULL,expires=NULL,progress=0,due=unixepoch(),
+                    updated=unixepoch(),result=json_remove(result,'$.upscale_setting_held') WHERE id=?""",(task,))
+                changes+=1
+        return changes
+
 
 def place_intake(options, queue):
     payload = dict(options)

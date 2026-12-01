@@ -25,14 +25,14 @@ from desktop_projects import assign_projects
 from cloud_colab import RENDER_KINDS, RENDER_UNAVAILABLE
 from cloud_keys import KEY_SWEEP_EXHAUSTED
 from cloud_media import MediaBlocked
-from hosted_resources import balance_upscale_queue, configured_slots, place_intake
+from hosted_resources import apply_upscale_mode, balance_upscale_queue, configured_slots, place_intake
 
 ROOT = Path(__file__).resolve().parent
 OBJECT = "manga-studio-vnext/hosted-production/queue.sqlite.aes"
 PORT = 8767
 URL = f"http://127.0.0.1:{PORT}"
 SCHEMA = ROOT / "cloud/schema.sql"
-OPERATOR_COMMANDS = {"pause", "stage", "project", "project-editorial", "project-settings", "cleanup-project", "retire-project", "task-control", "retry-media", "queue"}
+OPERATOR_COMMANDS = {"pause", "stage", "project", "project-editorial", "project-settings", "project-upscale", "cleanup-project", "retire-project", "task-control", "retry-media", "queue"}
 
 
 def apply_queue_command(raw, cloud, password, queue, save_state=None):
@@ -59,9 +59,14 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
         return
     if action == "queue":
         spec = {**payload["payload"], "colab_slot": 0, "drive_slot": 0,
-                "upscale_profiles": "auto", "production": True}
+                "upscale_profiles": "auto" if payload["payload"].get("upscaling",True) else [], "production": True}
         payload["payload"] = place_intake(spec, queue)
+    if action in {"project-settings","project-upscale"} and payload.get("upscaling") is True:
+        payload["upscale_profiles"] = configured_slots()[0]
     cloud("/api/" + action, payload, operator=password)
+    if action in {"project-settings","project-upscale"} and "upscaling" in payload:
+        assign_projects(queue)
+        apply_upscale_mode(queue,payload["id"])
     print(f"Hosted queue command applied: {action}.", flush=True)
 
 

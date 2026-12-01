@@ -179,6 +179,25 @@ def reconcile(cloud):
             result = cloud("/worker/production-write", {"payload": plans[writer]})
             if result["id"] != writer:
                 raise ValueError("Unexpected writer identity.")
+        planned = cloud("/worker/production-frozen", {"series": catalog["id"]})
+        frozen = planned["parts"]
+        frozen_renders = set(planned.get("renders", []))
+        variants={}
+        renders={}
+        for writer in writers:
+            base=f"render:{drive}:{writer[6:]}"
+            preferred=base+(f":{model or 'upscaled'}" if writer in gpu_jobs else "")
+            variants[writer]=list(dict.fromkeys([preferred,base,base+":"+ANIME_UPSCALE,base+":upscaled"]))
+            renders[writer]=preferred
+        render_status=lookup(list({variant for group in variants.values() for variant in group}))
+        for writer,group in variants.items():
+            saved=next((item for item in group if item in frozen_renders),None)
+            if saved is None:
+                saved=next((item for item in group if render_status.get(item,{}).get("state")=="done"),None)
+            if saved:
+                renders[writer]=saved
+                gpu_jobs.pop(writer,None)
+
         gpu_status = lookup(list({job[0] for job in gpu_jobs.values()}))
         queued_gpu = set()
         for gpu_id, gpu_body in gpu_jobs.values():
@@ -191,9 +210,6 @@ def reconcile(cloud):
                 raise ValueError("Unexpected upscale identity.")
             queued_gpu.add(gpu_id)
 
-        renders = {writer: f"render:{drive}:{writer[6:]}" + (f":{model or 'upscaled'}" if writer in gpu_jobs else "")
-                   for writer in writers}
-        render_status = lookup(list(renders.values()))
         rendered = []
         blocked = False
         new_renders = 0
@@ -219,7 +235,6 @@ def reconcile(cloud):
                 blocked = True
         if rendered:
             render_ids = {entry["id"]: entry["render"] for entry in rendered}
-            frozen = cloud("/worker/production-frozen", {"series": catalog["id"]})["parts"]
             complete = all_downloaded and not blocked
             minimum, maximum = spec.get("part_minutes", [45, 60])
             plan = plan_parts(rendered, complete=complete, frozen=frozen,

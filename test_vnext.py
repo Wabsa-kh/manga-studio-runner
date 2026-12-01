@@ -84,6 +84,30 @@ class StoreTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM task").fetchone()[0], 1)
 
+    def test_disabling_upscale_keeps_frozen_dependencies_and_restores_waiting_work(self):
+        from hosted_resources import apply_upscale_mode
+
+        path=self.root/'upscale-toggle.sqlite'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(Path('cloud/schema.sql').read_text(encoding='utf-8'))
+            for task,kind,spec in (
+                ('book','archive_catalog',{'upscale_profiles':[]}),
+                ('held-batch','colab_upscale',{}),('frozen-batch','colab_upscale',{}),
+                ('render','render_written',{'upscale':'frozen-batch'}),
+                ('part','assemble_written',{}),
+            ):
+                db.execute("INSERT INTO task(id,kind,payload,due,updated) VALUES(?,?,?,0,0)",(task,kind,json.dumps(spec)))
+                db.execute("INSERT INTO project_task VALUES('book',?)",(task,))
+            db.executemany("INSERT INTO dependency VALUES(?,?)", [('part','render'),('render','frozen-batch')])
+        self.assertEqual(apply_upscale_mode(path,'book'),1)
+        with closing(sqlite3.connect(path)) as db, db:
+            self.assertEqual(dict(db.execute("SELECT id,state FROM task"))['held-batch'], 'archived')
+            self.assertEqual(dict(db.execute("SELECT id,state FROM task"))['frozen-batch'], 'queued')
+            db.execute("UPDATE task SET payload=? WHERE id='book'",(json.dumps({'upscale_profiles':[2]}),))
+        self.assertEqual(apply_upscale_mode(path,'book'),1)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(dict(db.execute("SELECT id,state FROM task"))['held-batch'], 'queued')
+
     def test_upscale_backlog_uses_registered_slots_and_avoids_gpu_holds(self):
         from hosted_resources import balance_upscale_queue
 

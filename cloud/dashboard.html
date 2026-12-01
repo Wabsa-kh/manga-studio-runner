@@ -178,7 +178,7 @@ details[open]>summary{margin-bottom:9px}
   <label>Display name <small>(optional)</small><input name="title" maxlength="150" placeholder="Use the title from the link"></label>
   <div id="intake-release"></div>
   <details><summary>Intro, recap, outro and credits</summary><div id="intake-editorial"></div></details>
-  <p class="note">The studio chooses storage and Colab accounts, splits downloads across accounts, and upscales before rendering.</p>
+  <p class="note">The studio chooses storage and Colab accounts for the selected production settings.</p>
   <p id="intake-message" role="status"></p>
   <button class="primary" type="submit">Queue manga</button>
  </form>
@@ -190,6 +190,7 @@ details[open]>summary{margin-bottom:9px}
   <button class="primary" type="submit">Save settings</button></form>
 </dialog>
 <template id="release-fields">
+ <label><input name="upscaling" type="checkbox" checked style="width:auto"> Upscale pages to 4× before rendering</label>
  <label>Release format<select name="release_mode"><option value="parts_and_full">Individual parts and full manga</option><option value="full_only">Full manga only</option></select></label>
  <fieldset><legend>Length of each part</legend><div class="form-grid">
   <label>Minimum minutes<input name="part_min" type="number" required min="5" max="180" value="45"></label>
@@ -282,7 +283,7 @@ $('manga').onsubmit=async e=>{
   p.url='https://weebcentral.com/series/'+id;
   const payload={url:p.url,...releaseValues(e.currentTarget),production:true,editorial:editorialValues(e.currentTarget),
     ...(p.title?{title:p.title}:{}),
-    ...(!reportOnly?{colab_slot:2,drive_slot:2,upscale_profiles:[2]}:{})};
+    ...(!reportOnly?{colab_slot:2,drive_slot:2,upscale_profiles:e.currentTarget.elements.upscaling.checked?[2]:[]}:{})};
   $('intake-message').textContent='Submitting to the production queue…';
   if(await queue('colab_discover',payload)){
    $('intake').close();e.currentTarget.reset();showView('library');
@@ -356,7 +357,7 @@ function releaseValues(form){
  const minimum=Number(form.elements.part_min.value),maximum=Number(form.elements.part_max.value);
  if(!Number.isInteger(minimum)||!Number.isInteger(maximum)||minimum<5||maximum>180||minimum>maximum)
   throw Error('Choose a minimum and maximum between 5 and 180 minutes.');
- return {part_minutes:[minimum,maximum],release_mode:form.elements.release_mode.value,
+ return {part_minutes:[minimum,maximum],release_mode:form.elements.release_mode.value,upscaling:form.elements.upscaling.checked,
          cleanup_after_upload:form.elements.cleanup_after_upload.checked};
 }
 for(const target of ['intake-release','project-release'])$(target).append($('release-fields').content.cloneNode(true));
@@ -509,8 +510,8 @@ function renderProjectWorkspace(){
  $('project-task-title').textContent=project.title;
  $('project-subtitle').textContent=[project.finalization||state[0].toUpperCase()+state.slice(1),
   'Drive '+project.drive,project.release_mode==='full_only'?'Full manga only':project.part_minutes.join('–')+' min per video',
-  project.upscale_model==='animevideo-v3-4x'?'AnimeVideo v3 · 4× upscale':
-   project.upscaling?'Upscaling enabled':'Existing project uses original pages'].join(' · ');
+  project.upscaling?(project.upscale_model==='animevideo-v3-4x'?'AnimeVideo v3 · 4× upscale':'Upscaling enabled'):
+   'Original pages · No upscale'].join(' · ');
  const controls=$('project-actions');controls.replaceChildren();
  const toggle=document.createElement('button');
  const next=state==='archived'?'paused':state==='paused'?'active':'paused';
@@ -550,10 +551,11 @@ function renderProjectWorkspace(){
   form.elements.release_mode.value=project.release_mode||'parts_and_full';
   form.elements.part_min.value=project.part_minutes[0];form.elements.part_max.value=project.part_minutes[1];
   form.elements.cleanup_after_upload.checked=project.cleanup_after_upload!==false;
+  form.elements.upscaling.checked=project.upscaling;
   for(const key of ['intro','outro','credits','cta'])form.elements[key].value=project.editorial?.[key]||'';
   for(const key of ['recap','subscribe'])form.elements[key].checked=project.editorial?.[key]??true;
   const finalizing=project.finalization&&!['Waiting for final parts','Ready to finalize'].includes(project.finalization);
-  for(const key of ['release_mode','part_min','part_max','intro','outro','credits','cta','recap','subscribe'])
+  for(const key of ['release_mode','part_min','part_max','intro','outro','credits','cta','recap','subscribe','upscaling'])
    form.elements[key].disabled=Boolean(finalizing);
   $('editorial-dialog').showModal();
  };

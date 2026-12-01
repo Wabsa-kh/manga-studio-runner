@@ -68,7 +68,7 @@ const db = {
 
 const reportOnly=process.env.STUDIO_REPORT_ONLY==="1";
 const runFile=promisify(execFile);
-const hostedControls=new Set(["pause","stage","project","project-editorial","project-settings","cleanup-project","retire-project","task-control","retry-media","queue","run","connect-account"]);
+const hostedControls=new Set(["pause","stage","project","project-editorial","project-settings","project-upscale","cleanup-project","retire-project","task-control","retry-media","queue","run","connect-account"]);
 const hostedRepo="Wabsa-kh/manga-studio-runner";
 const projectRoot=dirname(fileURLToPath(import.meta.url));
 let dispatching=false;

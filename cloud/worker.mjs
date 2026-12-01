@@ -322,9 +322,9 @@ async function handle(req,env,ctx) {
  }
  if(path==="/worker/production-frozen"){
   if(!ok(d.series,240))return json({error:"Invalid production series"},400);
-  const rows=await db.prepare("SELECT json_extract(payload,'$.scope') AS scope FROM task WHERE kind='assemble_written' AND json_extract(payload,'$.series')=? ORDER BY json_extract(payload,'$.part')")
+  const rows=await db.prepare("SELECT json_extract(payload,'$.scope') AS scope,json_extract(payload,'$.renders') AS renders FROM task WHERE kind='assemble_written' AND json_extract(payload,'$.series')=? ORDER BY json_extract(payload,'$.part')")
     .bind(d.series).all();
-  return json({parts:rows.results.map(row=>JSON.parse(row.scope))});
+  return json({parts:rows.results.map(row=>JSON.parse(row.scope)),renders:rows.results.flatMap(row=>JSON.parse(row.renders||"[]"))});
  }
  if(path==="/worker/production-state"){
   if(!Array.isArray(d.ids)||d.ids.length>150||d.ids.some(id=>!ok(id,240)))return json({error:"Invalid production receipt IDs"},400);
@@ -563,27 +563,38 @@ async function handle(req,env,ctx) {
    .bind(compact(d.editorial),t,d.id).run();
   return r.meta.changes?json({ok:true}):json({error:"Project was not found"},404);
  }
- if(path==="/api/project-settings"&&env.DESKTOP){
-  if(!ok(d.id,240)||!d.editorial||!editorialSettings(d.editorial)||!durationRange(d.part_minutes)||
-     !d.release_mode||typeof d.cleanup_after_upload!=="boolean"||!releaseSettings(d))
+ if(["/api/project-settings","/api/project-upscale"].includes(path)&&env.DESKTOP){
+  const upscaleOnly=path==="/api/project-upscale";
+  if(!ok(d.id,240)||(upscaleOnly&&typeof d.upscaling!=="boolean")||
+     (d.upscaling!==undefined&&typeof d.upscaling!=="boolean")||
+     (!upscaleOnly&&(!d.editorial||!editorialSettings(d.editorial)||!durationRange(d.part_minutes)||
+     !d.release_mode||typeof d.cleanup_after_upload!=="boolean"||!releaseSettings(d))))
    return json({error:"Invalid project settings"},400);
   const project=await db.prepare("SELECT payload FROM task WHERE id=? AND kind IN ('archive_catalog','colab_discover')").bind(d.id).first();
   if(!project)return json({error:"Project was not found"},404);
   const prior=JSON.parse(project.payload);
   const locked=await db.prepare("SELECT 1 FROM control WHERE name=?").bind('retirement:'+d.id).first();
-  const sameMessages=['intro','outro','credits','cta'].every(key=>(d.editorial[key]||'')===(prior.editorial?.[key]||''))&&
-   ['recap','subscribe'].every(key=>d.editorial[key]===(prior.editorial?.[key]??true));
-  if(locked&&(d.release_mode!==(prior.release_mode||'parts_and_full')||compact(d.part_minutes)!==compact(prior.part_minutes||[45,60])||
-     !sameMessages))
+  const upscaleChanged=d.upscaling!==undefined&&d.upscaling!==Boolean(prior.upscale_profiles?.length);
+  const sameMessages=upscaleOnly||(['intro','outro','credits','cta'].every(key=>(d.editorial[key]||'')===(prior.editorial?.[key]||''))&&
+   ['recap','subscribe'].every(key=>d.editorial[key]===(prior.editorial?.[key]??true)));
+  if(locked&&(upscaleChanged||(!upscaleOnly&&(d.release_mode!==(prior.release_mode||'parts_and_full')||compact(d.part_minutes)!==compact(prior.part_minutes||[45,60])||
+     !sameMessages))))
    return json({error:"Only cleanup settings can change during finalization"},409);
-  if(d.release_mode!== (prior.release_mode||'parts_and_full')){
+  if(!upscaleOnly&&d.release_mode!== (prior.release_mode||'parts_and_full')){
    const upload=await db.prepare(`SELECT 1 FROM dependency dp JOIN task release ON release.id=dp.task_id
     JOIN task part ON part.id=dp.prerequisite WHERE release.kind='publish_private'
     AND json_extract(part.payload,'$.series')=? LIMIT 1`).bind(d.id).first();
    if(upload)return json({error:"Release format is locked after a part upload is queued"},409);
   }
-  await db.prepare("UPDATE task SET payload=?,updated=? WHERE id=?").bind(compact({...prior,
-   part_minutes:d.part_minutes,editorial:d.editorial,release_mode:d.release_mode,cleanup_after_upload:d.cleanup_after_upload}),t,d.id).run();
+  const spec=upscaleOnly?{...prior}:{...prior,part_minutes:d.part_minutes,editorial:d.editorial,
+    release_mode:d.release_mode,cleanup_after_upload:d.cleanup_after_upload};
+  if(upscaleChanged){
+   const profiles=d.upscale_profiles||prior.download_profiles||[prior.colab_slot].filter(hostedSlot);
+   if(d.upscaling&&(!profileList(profiles)||!profiles.length))return json({error:"Register a Colab account before enabling upscaling"},409);
+   spec.upscale_profiles=d.upscaling?profiles:[];
+   if(d.upscaling)spec.upscale_model=animeUpscale;
+  }
+  await db.prepare("UPDATE task SET payload=?,updated=? WHERE id=?").bind(compact(spec),t,d.id).run();
   return json({ok:true});
  }
  if(path==="/api/stage") {
