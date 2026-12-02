@@ -13,6 +13,9 @@ class MediaBlocked(Exception):
 class MediaNotFound(MediaBlocked):
     """Drive confirmed that the requested object does not exist."""
 
+class DriveRateLimited(MediaBlocked):
+    """A temporary Drive limit deferred a verified media operation."""
+
 class StorageHold(MediaBlocked):
     """Every registered output Drive is unavailable or below its reserve."""
 
@@ -51,6 +54,8 @@ class Archive:
             reason=("rate limit" if any(marker in text for marker in ("ratelimit","rate limit","quota exceeded"))
                     else "authorization" if any(marker in text for marker in ("invalid_client","invalid_grant","unauthorized"))
                     else "transfer or verification error")
+            if reason=="rate limit":
+                raise DriveRateLimited(f"Drive operation {args[0]} failed: {reason}.")
             raise MediaBlocked(f"Drive operation {args[0]} failed: {reason}.")
         return result.stdout
     def free(self):
@@ -375,5 +380,7 @@ def process(task,cloud):
         return "done",result,0
     except StorageHold as error:
         return "deferred",{"reason":str(error)},3600
+    except DriveRateLimited as error:
+        return "deferred",{"reason":str(error)},300
     except MediaBlocked as error:
         return "review",{"reason":str(error)},0
