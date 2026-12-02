@@ -1,7 +1,10 @@
 """Publish an explicitly selected, verified export with a private resumable receipt."""
+import base64
+from contextlib import closing
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -14,6 +17,9 @@ from manga_bot.publishing import response_ok, session, upload
 
 
 def main():
+    if os.environ.get("STUDIO_HOSTED_BACKUP_KEY"):
+        publish_from_checkpoint()
+        return
     studio = os.environ["STUDIO_URL"].rstrip("/")
     response = requests.get(studio + "/api/status", auth=("operator", os.environ["STUDIO_OPERATOR_PASSWORD"]),
                             timeout=30, allow_redirects=False)
@@ -23,6 +29,34 @@ def main():
     part = json.loads(export["result"])
     video_id = publish_verified(part, int(os.environ["STUDIO_DRIVE_SLOT"]), os.environ["STUDIO_VIDEO_TITLE"])
     print("Private YouTube video:", video_id, flush=True)
+
+
+def publish_from_checkpoint():
+    from hosted_job import DriveQueue
+
+    ids = [value.strip() for value in os.environ["STUDIO_EXPORT_ID"].split(",")]
+    if not 1 <= len(ids) <= 8 or len(ids)!=len(set(ids)) or any(
+            not re.fullmatch(r"[a-z0-9:_-]{1,240}",value) for value in ids):
+        raise ValueError("Invalid export selection.")
+    key=base64.b64decode(os.environ["STUDIO_HOSTED_BACKUP_KEY"],validate=True)
+    with tempfile.TemporaryDirectory(prefix="studio-publish-queue-") as root:
+        directory=Path(root)
+        drive=DriveQueue(directory,os.environ["MANGA_RCLONE_CONFIG_2"],os.environ["MANGA_DRIVE_REMOTE_2"])
+        queue=directory/"queue.sqlite"
+        drive.load(queue,key,directory/"queue.aes",retry=True)
+        with closing(sqlite3.connect(queue)) as db:
+            results=[db.execute("""SELECT payload,result FROM task WHERE id=? AND state='done'
+              AND kind IN ('assemble_written','assemble_legacy')""",(export_id,)).fetchone() for export_id in ids]
+    if any(not result for result in results):
+        raise ValueError("Every selected export must be completed.")
+    for raw,receipt in results:
+        spec,part=json.loads(raw),json.loads(receipt)
+        suffix=f" | Part {int(spec['part'].split('-')[-1])}"
+        title=(spec.get("title") or "Manga recap")[:100-len(suffix)].rstrip()+suffix
+        if len(ids)==1 and os.environ.get("STUDIO_VIDEO_TITLE"):
+            title=os.environ["STUDIO_VIDEO_TITLE"][:100]
+        publish_verified(part,spec["drive_slot"],title)
+        print("Private YouTube upload confirmed.",flush=True)
 
 
 def publish_verified(part, drive_slot, title, deadline=float("inf"), *, local_media=None):

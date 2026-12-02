@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       export_id:
-        description: Verified cloud export ID
+        description: Verified export IDs separated by commas (up to eight)
         required: true
         type: string
       video_title:
-        description: YouTube title
-        required: true
+        description: Optional YouTube title override for one export
+        required: false
         type: string
       drive_slot:
         description: Export Drive slot
@@ -37,12 +37,13 @@ jobs:
           python-version: '3.12'
       - name: Install Drive and YouTube clients
         run: |
-          python -m pip install --disable-pip-version-check requests google-auth
+          python -m pip install --disable-pip-version-check requests google-auth cryptography
           python legacy/scripts/install_media.py rclone
       - name: Resume authorized private upload
         env:
           STUDIO_URL: ${{ secrets.STUDIO_PRIVATE_URL }}
           STUDIO_OPERATOR_PASSWORD: ${{ secrets.STUDIO_OPERATOR_PASSWORD }}
+          STUDIO_HOSTED_BACKUP_KEY: ${{ secrets.STUDIO_HOSTED_BACKUP_KEY }}
           STUDIO_DRIVE_SLOT: ${{ inputs.drive_slot }}
           MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
           MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}

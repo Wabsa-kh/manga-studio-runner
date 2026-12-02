@@ -25,7 +25,7 @@ def main():
     stages = re.compile(r'Started stage (?:reading|writing|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)(?: on Colab slot [0-9]+)?')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
                 'Retrieving the verified Drive export.',
-                'Uploading privately to the verified channel.',
+                'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',
                 'Saved ready work for one automatic follow-up.'}
     with subprocess.Popen([sys.executable,'-u',script,*sys.argv[2:]], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace') as child:
