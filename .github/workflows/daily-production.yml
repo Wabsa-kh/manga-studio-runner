@@ -45,7 +45,6 @@ permissions:
   contents: read
 concurrency:
   group: ${{ inputs.supabase_trial && 'studio-hosted-supabase-trial' || 'studio-hosted-single-owner' }}
-  queue: max
   cancel-in-progress: false
 jobs:
   production:
