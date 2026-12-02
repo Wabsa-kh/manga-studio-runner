@@ -138,7 +138,14 @@ jobs:
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
         run: |
           set -euo pipefail
-          queued="$(gh run list --workflow daily-production.yml --repo "$GITHUB_REPOSITORY" --limit 8 --json status --jq '[.[] | select(.status == "pending" or .status == "queued" or .status == "waiting")] | length')"
+          queued=0
+          for status in pending queued waiting requested; do
+            count="$(gh run list --workflow daily-production.yml --repo "$GITHUB_REPOSITORY" --status "$status" --limit 1 --json status --jq 'length')"
+            if [[ "$count" != "0" ]]; then
+              queued=1
+              break
+            fi
+          done
           if [[ "$queued" == "0" ]]; then
             gh workflow run daily-production.yml --repo "$GITHUB_REPOSITORY" --ref main -f continuation=true \
               -f production_minutes="$STUDIO_WINDOW" -f render_backend="$STUDIO_RENDER_BACKEND"

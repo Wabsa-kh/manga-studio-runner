@@ -72,6 +72,7 @@ const hostedControls=new Set(["pause","stage","project","project-editorial","pro
 const hostedRepo="Wabsa-kh/manga-studio-runner";
 const projectRoot=dirname(fileURLToPath(import.meta.url));
 let dispatching=false;
+let dispatchBackoffUntil=0;
 let runsCache, runsRequest;
 let accountsCache,accountsRequest;
 
@@ -91,7 +92,14 @@ async function hostedRuns(request){
       const {stdout}=await runFile("gh",["run","list","--repo",hostedRepo,"--workflow","daily-production.yml",
         "--limit","6","--json","number,databaseId,status,conclusion,url,updatedAt"],{timeout:10000,windowsHide:true});
       const runs=JSON.parse(stdout);
-      const active=runs.find(run=>run.status==="in_progress");
+      let active=runs.find(run=>run.status==="in_progress");
+      if(!active){
+        const running=await runFile("gh",["run","list","--repo",hostedRepo,"--workflow","daily-production.yml",
+          "--status","in_progress","--limit","1","--json","number,databaseId,status,conclusion,url,updatedAt"],
+          {timeout:10000,windowsHide:true});
+        active=JSON.parse(running.stdout)[0];
+        if(active)runs.unshift(active);
+      }
       if(active){
         try{
           const detail=await runFile("gh",["run","view",String(active.databaseId),"--repo",hostedRepo,"--json","jobs"],{timeout:8000,windowsHide:true});
@@ -146,16 +154,19 @@ async function dispatchHosted(request, requestOrigin) {
       return respond({ok:true,local:true},202);
     }catch{return respond({error:"Could not start the account setup window."},502);}
   }
-  if(dispatching)return respond({error:"A command is already being sent."},409);
+  if(dispatching||Date.now()<dispatchBackoffUntil)return respond({error:"A command was just sent. Wait for GitHub to show it in the run list."},409);
   dispatching=true;
   try{
     const repo=hostedRepo;
-    const pending=await runFile("gh",["run","list","--repo",repo,"--workflow","daily-production.yml",
-      "--status","queued","--limit","1","--json","url"],{timeout:10000,windowsHide:true});
-    if(JSON.parse(pending.stdout).length)return respond({error:"A production run is already queued. Wait for it to start before sending another command."},409);
+    const pending=await Promise.all(["pending","queued","waiting","requested"].map(status=>
+      runFile("gh",["run","list","--repo",repo,"--workflow","daily-production.yml","--status",status,
+        "--limit","1","--json","url"],{timeout:10000,windowsHide:true})));
+    if(pending.some(result=>JSON.parse(result.stdout).length))
+      return respond({error:"A production run is already waiting. Wait for it to start before sending another command."},409);
     const args=["workflow","run","daily-production.yml","--repo",repo,"--ref","main"];
     if(command.action!=="run")args.push("-f","control_only=true","-f","queue_command="+JSON.stringify(command));
     const {stdout}=await runFile("gh",args,{timeout:20000,windowsHide:true});
+    dispatchBackoffUntil=Date.now()+20000;
     runsCache=undefined;
     const run=stdout.match(/https:\/\/github\.com\/Wabsa-kh\/manga-studio-runner\/actions\/runs\/\d+/i)?.[0];
     return respond({ok:true,run},202);
