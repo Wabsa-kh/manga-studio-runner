@@ -65,6 +65,14 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
     if action in {"project-settings","project-upscale"} and payload.get("upscaling") is True:
         payload["upscale_profiles"] = configured_slots()[0]
     cloud("/api/" + action, payload, operator=password)
+    if action=="project-settings" and payload.get("retry_storage") is True:
+        with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+            db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch()
+                WHERE kind='assemble_written' AND state IN ('queued','review')
+                AND json_extract(payload,'$.series')=?
+                AND (json_extract(result,'$.reason') LIKE 'Registered output Drives are full or unavailable%'
+                     OR json_extract(result,'$.reason') LIKE 'Reachable output Drives lack the space%'
+                     OR json_extract(result,'$.reason') LIKE 'Drive capacity could not be verified%')""",(payload["id"],))
     if action in {"project-settings","project-upscale"} and "upscaling" in payload:
         assign_projects(queue)
         apply_upscale_mode(queue,payload["id"])
@@ -457,6 +465,7 @@ def hosted(minutes):
                 busy=False
                 renders_ready = sum(row["count"] for row in ready if row["kind"] in renders)
                 assembly_ready = any(row["kind"] in groups["assembly"] for row in ready)
+                publish_ready = any(row["kind"]=="publish_private" for row in ready)
                 for group,kinds in groups.items():
                     if group in suspended_groups:
                         continue
@@ -468,10 +477,10 @@ def hosted(minutes):
                     eligible=any(row["kind"] in kinds and (not profile or row.get("profile")==profile) for row in ready)
                     if group.startswith("render-") and (not renders_ready or assembly_ready):
                         continue
-                    if group == "assembly" and any(children.get(name) and children[name].poll() is None
-                                                   for name in ("render-1", "render-2", "publishing")):
+                    if group == "assembly" and (publish_ready or any(children.get(name) and children[name].poll() is None
+                                                   for name in ("render-1", "render-2", "publishing"))):
                         continue
-                    if group == "publishing" and (assembly_ready or (children.get("assembly") and children["assembly"].poll() is None)):
+                    if group == "publishing" and children.get("assembly") and children["assembly"].poll() is None:
                         continue
                     if group.startswith("render-") and children.get("assembly") and children["assembly"].poll() is None:
                         continue

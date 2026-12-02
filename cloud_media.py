@@ -19,6 +19,9 @@ class DriveRateLimited(MediaBlocked):
 class StorageHold(MediaBlocked):
     """Every registered output Drive is unavailable or below its reserve."""
 
+class DriveCapacityUnavailable(StorageHold):
+    """An output Drive could not be checked before writing."""
+
 RESERVE = 1024**3
 
 def checksum(path, algorithm="sha256"):
@@ -59,10 +62,11 @@ class Archive:
             raise MediaBlocked(f"Drive operation {args[0]} failed: {reason}.")
         return result.stdout
     def free(self):
-        return json.loads(self.call(self.target,["about",self.remote,"--json"],120)).get("free",0)
+        return json.loads(self.call(self.target,["about",self.remote,"--json"],35)).get("free",0)
     def on_slot(self, slot):
         return self if slot==self.dest else Archive(self.root,slot)
     def output_drive(self, required, excluded=()):
+        unchecked = False
         for slot in (self.dest,*(slot for slot in range(2,9) if slot!=self.dest)):
             if slot in excluded:
                 continue
@@ -73,8 +77,10 @@ class Archive:
                 if candidate.free()>=required:
                     return candidate
             except (MediaBlocked,ValueError,TypeError):
-                continue
-        raise StorageHold("Registered output Drives are full or unavailable, including the 1 GiB reserve.")
+                unchecked = True
+        if unchecked:
+            raise DriveCapacityUnavailable("Drive capacity could not be verified on every registered output account.")
+        raise StorageHold("Reachable output Drives lack the space required for this file and the 1 GiB reserve.")
     def manifest(self,digest):
         output=self.root/"legacy-manifest.json"
         self.call(self.original,["copyto",self.source+"/manifests/"+digest+".json",str(output)],90)
@@ -119,8 +125,14 @@ class Archive:
         digest=checksum(path);name=f"{kind}/{digest[:2]}/{digest}{path.suffix.lower()}"
         md5=checksum(path,"md5")
         tried=set()
+        transfer_error=None
         while True:
-            storage=self.output_drive(length+RESERVE,tried)
+            try:
+                storage=self.output_drive(length+RESERVE,tried)
+            except StorageHold:
+                if transfer_error:
+                    raise transfer_error
+                raise
             try:
                 goal=storage.destination+"/"+name
                 storage.call(storage.target,["copyto",str(path),goal,"--immutable","--checksum"],timeout)
@@ -132,6 +144,7 @@ class Archive:
             except MediaBlocked as exc:
                 if "verification failed" in str(exc):
                     raise
+                transfer_error=exc if not isinstance(transfer_error,DriveRateLimited) else transfer_error
                 tried.add(storage.dest)
 
 def load(archive,rows,*paths):
@@ -378,6 +391,8 @@ def process(task,cloud):
             result=(chapter(archive,rows,body,report) if task["kind"]=="render_legacy"
                     else assemble(archive,rows,task,body,report))
         return "done",result,0
+    except DriveCapacityUnavailable as error:
+        return "deferred",{"reason":str(error)},300
     except StorageHold as error:
         return "deferred",{"reason":str(error)},3600
     except DriveRateLimited as error:
