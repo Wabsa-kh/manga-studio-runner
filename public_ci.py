@@ -22,16 +22,20 @@ def main():
         if field in inputs:
             env[variable] = str(inputs[field])
     summary = env.pop('GITHUB_STEP_SUMMARY', None)
-    stages = re.compile(r'Started stage (?:reading|writing|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)(?: on Colab slot [0-9]+)?')
+    stage_names = r'(?:reading|writing|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
+    stages = re.compile(rf'Started stage {stage_names}(?: on Colab slot [0-9]+)?')
+    exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
                 'Retrieving the verified Drive export.',
                 'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',
-                'Saved ready work for one automatic follow-up.'}
+                'Saved ready work for one automatic follow-up.',
+                'Session ended: no ready work in this session',
+                'Session ended: production time limit'}
     with subprocess.Popen([sys.executable,'-u',script,*sys.argv[2:]], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace') as child:
         for raw in child.stdout:
             line = raw.strip()
-            if line in messages or stages.fullmatch(line):
+            if line in messages or stages.fullmatch(line) or exhausted.fullmatch(line):
                 print(line, flush=True)
         result = child.wait()
     status = 'Production command completed.' if result == 0 else 'Production command needs attention.'
