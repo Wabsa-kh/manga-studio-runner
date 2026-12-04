@@ -29,6 +29,8 @@ def process(task, body, credentials, cloud, usage, restore_original):
         dict(provider="google", id="gemini-4-hydrogen", rpm=3, rpd=18),
         dict(provider="google", id="gemini-3.8-flash", rpm=2, rpd=12, ledger_only=True),
     ]
+    if body.get("prefer_evidence_writer"):
+        routes.reverse()
     inputs = {row["id"]: row for row in task["inputs"]}
     previous = [inputs[key]["draft"] for key in body["previous"]]
 

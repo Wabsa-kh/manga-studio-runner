@@ -1,7 +1,7 @@
 name: Manga Studio daily production
 on:
   schedule:
-    - cron: '17 1 * * *'
+    - cron: '17 8 * * *' # After midnight Pacific in both daylight and standard time.
   workflow_dispatch:
     inputs:
       checkpoint_check:

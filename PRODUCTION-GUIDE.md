@@ -29,7 +29,7 @@ The usual part target is 45–60 minutes, using the measured lengths and a suita
 
 Two independent render workers can encode different ready units on the Linux run. Where available, each worker gets a separate subset of CPU cores. The queue assigns each unit to only one lease at a time. Once a part is ready to join, currently encoding units finish, then the assembler runs on its own. Reading, writing, speech and assigned Colab work have their own workers and can progress whenever their dependencies are ready.
 
-GitHub schedules one session daily at **6:17 a.m. Pakistan time**. The run restores the encrypted SQLite queue on the runner, works for up to 40 minutes, and saves it back to private Drive periodically and at the end. The job limit including setup is 52 minutes. A hard runner interruption can replay work after the last verified checkpoint. Finished video objects are verified by checksum.
+GitHub schedules one session daily at **1:17 p.m. Pakistan time**, after Gemini's midnight Pacific daily quota reset. The run restores the encrypted SQLite queue on the runner, works for up to 40 minutes, and saves it back to private Drive periodically and at the end. The job limit including setup is 52 minutes. A hard runner interruption can replay work after the last verified checkpoint. Finished video objects are verified by checksum.
 
 A **queued** provider hold leaves the task and its work in place for retry. **Needs review** means a task reached a validation, authorization, or other condition that needs inspection. One completed part is a deliverable. It does not by itself mark the manga finished. Private YouTube publication is a separate review step.
 

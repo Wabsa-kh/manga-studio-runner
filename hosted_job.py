@@ -44,6 +44,23 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
         raise ValueError("Unknown production queue command.")
     if action == "queue" and payload.get("kind") != "colab_discover":
         raise ValueError("Only manga intake can be submitted from the hosted controls.")
+    if action == "task-control" and payload.get("action") == "retry-writer":
+        with closing(sqlite3.connect(queue, timeout=8)) as db, db:
+            changed = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
+                updated=unixepoch(),worker=NULL,lease=NULL,expires=NULL,progress=0,
+                payload=json_set(payload,'$.prefer_evidence_writer',json('true'))
+                WHERE id=? AND kind='write_unit' AND state='review' AND updated<=unixepoch()-600
+                  AND json_extract(result,'$.reason') LIKE 'Writer acceptance is unknown%'
+                  AND (SELECT count(*) FROM request_usage WHERE task_id=task.id AND status='unknown')=2
+                  AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)
+                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='writer_operator_retry')""",
+                (payload.get("id"),)).rowcount
+            if changed != 1:
+                raise ValueError("The writer is no longer eligible for an operator retry.")
+            db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'writer_operator_retry',unixepoch(),'{}')",
+                       (payload["id"],))
+        print("Hosted writer retry queued. Previous request receipts were preserved.", flush=True)
+        return
     if action == "cleanup-project":
         from project_retention import cleanup_project
 
