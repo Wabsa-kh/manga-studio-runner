@@ -116,6 +116,8 @@ def read_page(task,body,credentials):
     schema=reader_schema()
     model_routes=[dict(provider="google",id="gemini-3.1-flash-lite",rpm=4,rpd=100),
                   dict(provider="google",id="gemini-3.5-flash-lite",rpm=4,rpd=100)]
+    if body.get("prefer_alternate_reader"):
+        model_routes.reverse()
     model_routes.append(dict(provider="openrouter",id="nvidia/nemotron-3.5-super-vl:free",rpm=4,rpd=50))
     page=body["page_id"]
     payload={"task":"Extract this one original manga page","page_ids":[page]}

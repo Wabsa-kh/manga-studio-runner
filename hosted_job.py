@@ -61,6 +61,28 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
                        (payload["id"],))
         print("Hosted writer retry queued. Previous request receipts were preserved.", flush=True)
         return
+    if action == "task-control" and payload.get("action") == "retry-reader":
+        ids = payload.get("ids")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 20 or not all(isinstance(item, str) for item in ids):
+            raise ValueError("Select up to 20 reviewed reader tasks.")
+        with closing(sqlite3.connect(queue, timeout=8)) as db, db:
+            changed = db.executemany("""UPDATE task SET state='queued',attempts=0,due=0,
+                updated=unixepoch(),worker=NULL,lease=NULL,expires=NULL,progress=0,
+                payload=json_set(payload,'$.prefer_alternate_reader',json('true'))
+                WHERE id=? AND kind='read_page' AND state='review' AND updated<=unixepoch()-600
+                  AND ((json_extract(result,'$.reason') LIKE 'Provider acceptance is unknown%'
+                        AND (SELECT count(*) FROM request_usage WHERE task_id=task.id AND status='unknown')=2)
+                       OR (json_extract(result,'$.reason')='Worker error: TimeoutExpired'
+                           AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id)))
+                  AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)
+                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='reader_operator_retry')""",
+                [(item,) for item in ids]).rowcount
+            if changed != len(ids):
+                raise ValueError("One or more reader tasks are no longer eligible for this retry.")
+            db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'reader_operator_retry',unixepoch(),'{}')",
+                           [(item,) for item in ids])
+        print(f"Hosted reader retries queued for {changed} pages. Previous request receipts were preserved.", flush=True)
+        return
     if action == "cleanup-project":
         from project_retention import cleanup_project
 
@@ -535,7 +557,8 @@ def hosted(minutes):
                     last_progress=now
                 if not ready and not busy and (not last_progress or now-last_progress>75):
                     if not pending_soon(queue,min(stop_at-180,now+600),suspended):
-                        end_reason="no ready work in this session"
+                        end_reason=("remaining work blocked after key sweep: " + ", ".join(sorted(suspended_groups))
+                                    if suspended_groups else "no ready work in this session")
                         break
                 time.sleep(10)
             if end_reason is None:
