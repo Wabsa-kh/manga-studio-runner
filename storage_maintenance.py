@@ -259,7 +259,7 @@ def review_storage(queue, drives, unread, checkpoint=None):
     if '1' in drives:
         try:
             history = compact_legacy_history(queue, Drive(drives['1'],'manga-studio'), apply=bool(checkpoint),
-                                             objects=workspace['state']=='applied')
+                                             objects=bool(checkpoint))
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
             history = {'state':'unavailable'}
     library = 'read_only'
