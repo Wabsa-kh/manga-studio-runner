@@ -27,7 +27,7 @@ def main():
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
     recovered = re.compile(r'Recovered [0-9]+ production tasks from known failures\.')
-    cleanup = re.compile(r'(?:Released [0-9]+ rendered clips after verifying the finished parts\.|Full release needs another production attempt \([A-Za-z]+\)\.)')
+    cleanup = re.compile(r'(?:Released [0-9]+ rendered clips after verifying the finished parts\.|Full release needs another production attempt \([A-Za-z]+\)\.|Removed [0-9]+ obsolete legacy (?:manifests|objects) \([0-9]+\.[0-9]+ GiB\)\.)')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
                 'Retrieving the verified Drive export.',
                 'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',

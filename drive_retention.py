@@ -1,15 +1,20 @@
 """Plan and trash verified obsolete objects from the legacy production Drive."""
 import argparse
 from collections import Counter
+import configparser
 from contextlib import closing
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import time
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from workers import rclone_path
 
@@ -38,6 +43,64 @@ class Drive:
     def capacity(self):
         totals = json.loads(self.run("about", self.remote, "--json", timeout=20))
         return {key: totals[key] for key in ("total", "used", "free", "trashed") if isinstance(totals.get(key), int)}
+
+    def delete_listed_files(self, ids):
+        """Permanently delete only the exact Drive file IDs from a verified inventory."""
+        import requests
+        from google.auth.transport.requests import AuthorizedSession
+        from google.oauth2.credentials import Credentials
+
+        if not ids or any(not re.fullmatch(r'[A-Za-z0-9_-]+',value) for value in ids):
+            raise ValueError('Invalid Drive cleanup file IDs.')
+        profile = configparser.ConfigParser(interpolation=None)
+        profile.read(self.args[2],encoding='utf-8-sig')
+        settings = profile[self.remote.removesuffix(':')]
+        if not settings.get('client_id') or not settings.get('client_secret'):
+            raise KeyError('The profile uses rclone-managed OAuth credentials.')
+        token = json.loads(settings['token'])
+        credentials = Credentials(None, refresh_token=token['refresh_token'],
+                                  token_uri='https://oauth2.googleapis.com/token',
+                                  client_id=settings['client_id'],client_secret=settings['client_secret'])
+        with AuthorizedSession(credentials) as session:
+            for start in range(0,len(ids),75):
+                pending = ids[start:start+75]
+                for wait in (0,2,5,12,30):
+                    if wait:
+                        time.sleep(wait)
+                    boundary = f'studio_{uuid4().hex}'
+                    body = ''.join(f'--{boundary}\r\nContent-Type: application/http\r\n\r\n'
+                                   f'DELETE /drive/v3/files/{item}?supportsAllDrives=true HTTP/1.1\r\n\r\n'
+                                   for item in pending)+f'--{boundary}--\r\n'
+                    try:
+                        response = session.post('https://www.googleapis.com/batch/drive/v3',data=body.encode('ascii'),
+                            headers={'Content-Type':f'multipart/mixed; boundary={boundary}'},timeout=(15,45))
+                    except requests.RequestException:
+                        continue
+                    if response.status_code in (429,500,502,503,504):
+                        continue
+                    if not response.ok:
+                        raise RuntimeError(f'Drive rejected a cleanup batch (HTTP {response.status_code}).')
+                    header = 'Content-Type: '+response.headers.get('Content-Type','')+'\r\n\r\n'
+                    message = BytesParser(policy=policy.default).parsebytes(header.encode('ascii')+response.content)
+                    parts = list(message.iter_parts())
+                    if len(parts)!=len(pending):
+                        raise RuntimeError('Drive did not return a receipt for every deleted file.')
+                    retries = []
+                    for item, part in zip(pending,parts):
+                        payload = part.get_payload(decode=True) or b''
+                        match = re.match(rb'HTTP/\d(?:\.\d)?\s+(\d{3})',payload)
+                        if not match:
+                            raise RuntimeError('A Drive deletion receipt had no status code.')
+                        status = int(match[1])
+                        if status in (429,500,502,503,504) or (status==403 and b'ratelimitexceeded' in payload.lower()):
+                            retries.append(item)
+                        elif status not in (204,404):
+                            raise RuntimeError(f'Drive could not remove a listed file (HTTP {status}).')
+                    pending = retries
+                    if not pending:
+                        break
+                if pending:
+                    raise RuntimeError('Drive throttled cleanup. Remaining files can be inventoried again.')
 
 
 def object_path(digest):

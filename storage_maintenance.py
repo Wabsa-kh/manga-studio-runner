@@ -136,7 +136,12 @@ def trim_legacy(queue, drive, drives, unread, free, checkpoint):
         manifests = {name: load_manifest(drive, digest) for name,digest in pointers.items()}
     else:
         pointers, manifests = load_manifests(drive)
-    protected, active_titles, chapters = queue_protections(queue, drives, part_one=True)
+    try:
+        protected, active_titles, chapters = queue_protections(queue, drives, part_one=True)
+    except ValueError:
+        # The original Part 1 receipt is removed when that title is retired.
+        # Approved unread titles can still be cleaned without that old receipt.
+        protected, active_titles, chapters = queue_protections(queue, drives, part_one=False)
     selected, compacted = plan_cleanup(manifests, unread, protected, active_titles, chapters)
     summary = {"state": "planned", "count": len(selected), "bytes": sum(item["bytes"] for item in selected.values())}
     if old_plan and selected!=old_plan["selected"]:
@@ -171,6 +176,61 @@ def trim_legacy(queue, drive, drives, unread, free, checkpoint):
     return {**summary, "state": "trashed"}
 
 
+def compact_legacy_history(queue, drive, *, apply=False, objects=False):
+    """Remove expired legacy snapshots and collect objects no saved snapshot can reach."""
+    with closing(sqlite3.connect(queue,timeout=8)) as db:
+        busy = db.execute("""SELECT 1 FROM task WHERE kind IN ('render_legacy','assemble_legacy')
+          AND state NOT IN ('done','archived','omitted') UNION ALL
+          SELECT 1 FROM control WHERE name='storage_cleanup_pending' LIMIT 1""").fetchone()
+        if busy:
+            return {'state':'legacy_work_active'}
+        pinned = {digest for row in db.execute("SELECT payload,result FROM task UNION ALL SELECT value,NULL FROM control")
+                  for raw in row if raw for digest in re.findall(r'[a-f0-9]{64}',raw)}
+    pointers, manifests = load_manifests(drive)
+    retained = pinned | set(pointers.values())
+    cutoff = datetime.now(timezone.utc)-timedelta(days=7)
+    items = json.loads(drive.run('lsjson',drive.root+'manifests','--files-only','--no-mimetype',timeout=90))
+    obsolete = [item for item in items if re.fullmatch(r'[a-f0-9]{64}\.json',item.get('Path',''))
+                and item['Path'][:-5] not in retained and item.get('ModTime')
+                and datetime.fromisoformat(item['ModTime'])<cutoff]
+    report = {'state':'planned','count':len(obsolete),'bytes':sum(item['Size'] for item in obsolete)}
+    if objects:
+        removed = {item['Path'] for item in obsolete}
+        referenced = pinned | {row['sha256'] for manifest in manifests.values() for row in manifest['files']}
+        for item in items:
+            name = item.get('Path','')
+            if name not in removed and name[:-5] not in pointers.values() and re.fullmatch(r'[a-f0-9]{64}\.json',name):
+                referenced.update(row['sha256'] for row in load_manifest(drive,name[:-5])['files'])
+        items = json.loads(drive.run('lsjson',drive.root+'objects','--recursive','--files-only','--no-mimetype',timeout=120))
+        unreferenced = sorted((item for item in items if re.fullmatch(r'[a-f0-9]{2}/[a-f0-9]{62}',item.get('Path',''))
+                               and item['Path'].replace('/','') not in referenced and item.get('ModTime')
+                               and datetime.fromisoformat(item['ModTime'])<cutoff),key=lambda item:-item['Size'])
+        report.update(orphan_count=len(unreferenced),orphan_bytes=sum(item['Size'] for item in unreferenced))
+    else:
+        unreferenced = []
+    if apply and (obsolete or unreferenced):
+        with TemporaryDirectory(prefix='studio-legacy-history-') as tmp:
+            names = Path(tmp)/'obsolete-files.txt'
+            for folder, selected in (('manifests',obsolete),('objects',unreferenced)):
+                for start in range(0,len(selected),500):
+                    current = {name:json.loads(drive.get(f'refs/{name}.json'))['manifest_sha256'] for name in pointers}
+                    if current!=pointers:
+                        return {**report,'state':'archive_changed'}
+                    batch = selected[start:start+500]
+                    if all(item.get('ID') for item in batch):
+                        try:
+                            drive.delete_listed_files([item['ID'] for item in batch])
+                        except (ImportError,KeyError):
+                            names.write_text(''.join(item['Path']+'\n' for item in batch),encoding='ascii')
+                            drive.run('delete',drive.root+folder,'--files-from-raw',str(names),'--no-traverse',
+                                      '--drive-use-trash=false','--max-delete',str(len(batch)),'--tpslimit','6',timeout=450)
+                    else:
+                        raise ValueError('Drive did not identify every file in the cleanup batch.')
+                    print(f'Removed {len(batch)} obsolete legacy {folder} ({sum(item["Size"] for item in batch)/1024**3:.2f} GiB).',flush=True)
+        report['state']='applied'
+    return report
+
+
 def review_storage(queue, drives, unread, checkpoint=None):
     def capacity(entry):
         slot, settings = entry
@@ -195,6 +255,13 @@ def review_storage(queue, drives, unread, checkpoint=None):
                 saved = db.execute("SELECT 1 FROM control WHERE name='storage_cleanup_pending'").fetchone()
             plan = {"state": "cleanup_interrupted" if saved else "needs_verified_archive"}
     workspace = idle_workspace_cleanup(queue, drives, checkpoint)
+    history = {'state':'unavailable'}
+    if '1' in drives:
+        try:
+            history = compact_legacy_history(queue, Drive(drives['1'],'manga-studio'), apply=bool(checkpoint),
+                                             objects=workspace['state']=='applied')
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            history = {'state':'unavailable'}
     library = 'read_only'
     if checkpoint and '2' in drives:
         try:
@@ -204,7 +271,7 @@ def review_storage(queue, drives, unread, checkpoint=None):
         with ThreadPoolExecutor(max_workers=4) as pool:
             slots = list(pool.map(capacity, sorted(drives.items())))
     return {"checked_utc": datetime.now(timezone.utc).isoformat(), "drives": slots, "plan": plan,
-            "workspace":workspace, "library":library}
+            "workspace":workspace, "library":library,"legacy_history":history}
 
 
 def record_storage(queue, checkpoint=None):

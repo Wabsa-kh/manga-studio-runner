@@ -280,6 +280,12 @@ def report(database):
                 if slot.get('count'):
                     lines.append(f"- Drive {slot['slot']} workspace · {slot['count']} unused files · "
                                  f"{slot['bytes']/1024**3:.2f} GiB · {slot['state']}")
+            history = audit.get('legacy_history',{})
+            if 'count' in history:
+                removed = history['bytes']+history.get('orphan_bytes',0)
+                files = history['count']+history.get('orphan_count',0)
+                lines.append(f"- Legacy snapshot and object cleanup · {files} files · {removed/1024**3:.2f} GiB · "
+                             f"{history['state'].replace('_',' ')}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             Path(summary).write_text("\n".join(lines)+"\n",encoding="utf-8")
