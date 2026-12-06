@@ -75,34 +75,37 @@ def refresh_release_library(drives):
     return 'updated'
 
 
-def idle_workspace_cleanup(queue, drives, checkpoint=None):
+def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=False, apply=False):
     """Bounded orphan collection after all release and production work has settled."""
     with closing(sqlite3.connect(queue, timeout=8)) as db:
         active = db.execute("""SELECT 1 FROM task WHERE
           (state NOT IN ('done','omitted','archived') AND NOT (kind='colab_discover' AND state='queued' AND attempts=0))
-          OR (kind IN ('archive_catalog','colab_discover') AND state='done' AND NOT EXISTS(
+          OR (?=0 AND kind IN ('archive_catalog','colab_discover') AND state='done' AND NOT EXISTS(
             SELECT 1 FROM control WHERE name='retirement:'||task.id AND json_extract(value,'$.final_verified')=1))
-          LIMIT 1""").fetchone()
+          LIMIT 1""", (int(finalization_only),)).fetchone()
         if active:
             return {"state": "production_or_release_active", "drives": []}
         references = {digest for row in db.execute("SELECT payload,result FROM task UNION ALL SELECT value,NULL FROM control WHERE name LIKE 'retirement:%'")
                       for value in row if value for digest in re.findall(r'[a-f0-9]{64}',value)}
     if checkpoint:
         checkpoint()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    apply = apply or bool(checkpoint)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=1 if finalization_only else 7)
     results = []
     seen_ids = set()
+    categories = ('objects','renders','speech') if finalization_only else (
+        'objects','renders','speech','alignment','receipts','private-upload-receipts')
     with TemporaryDirectory(prefix="studio-idle-cleanup-") as temp:
         for slot, settings in sorted(drives.items(), key=lambda item: int(item[0])):
             drive = Drive(settings, 'manga-studio-vnext')
             try:
-                filters = [f'--include=/{folder}/**' for folder in
-                           ('objects','renders','speech','alignment','receipts','private-upload-receipts')]
+                filters = [f'--include=/{folder}/**' for folder in categories]
                 listing = json.loads(drive.run('lsjson',drive.root,'--recursive','--files-only',*filters,timeout=90))
                 selected = []
                 for item in listing:
                     path, file_id = item.get('Path',''), item.get('ID','')
-                    if not file_id or file_id in seen_ids or not WORK_FILE.fullmatch(path):
+                    if (not file_id or file_id in seen_ids or not WORK_FILE.fullmatch(path)
+                            or path.split('/',1)[0] not in categories):
                         continue
                     filename = path.rsplit('/',1)[-1].split('.',1)[0]
                     digest = path.split('/')[1]+filename if path.startswith('objects/') else filename
@@ -110,17 +113,18 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None):
                         continue
                     selected.append(item)
                     seen_ids.add(file_id)
-                if selected and checkpoint:
+                if selected and apply:
                     # An interrupted batch can be inventoried and retried from the Drive listing.
                     names = Path(temp) / 'orphan-files.txt'
                     names.write_text(''.join(item['Path']+'\n' for item in selected),encoding='ascii')
                     drive.run('delete',drive.root,'--files-from-raw',str(names),'--no-traverse',
                               '--drive-use-trash=false','--max-delete',str(len(selected)),'--tpslimit','4',timeout=1200)
-                results.append({'slot':int(slot),'state':'applied' if checkpoint else 'planned',
+                    print(f"Removed {len(selected)} unreferenced workspace files from Drive {int(slot)}.",flush=True)
+                results.append({'slot':int(slot),'state':'applied' if apply else 'planned',
                                 'count':len(selected),'bytes':sum(max(0,item['Size']) for item in selected)})
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 results.append({'slot':int(slot),'state':'unavailable'})
-    return {'state':'applied' if checkpoint else 'planned','drives':results}
+    return {'state':'applied' if apply else 'planned','drives':results}
 
 
 def trim_legacy(queue, drive, drives, unread, free, checkpoint):
@@ -254,7 +258,8 @@ def review_storage(queue, drives, unread, checkpoint=None):
             with closing(sqlite3.connect(queue, timeout=8)) as db:
                 saved = db.execute("SELECT 1 FROM control WHERE name='storage_cleanup_pending'").fetchone()
             plan = {"state": "cleanup_interrupted" if saved else "needs_verified_archive"}
-    workspace = idle_workspace_cleanup(queue, drives, checkpoint)
+    workspace = idle_workspace_cleanup(queue, drives, checkpoint,
+                                       finalization_only=os.environ.get('STUDIO_FINALIZE_ONLY')=='1')
     history = {'state':'unavailable'}
     if '1' in drives:
         try:
