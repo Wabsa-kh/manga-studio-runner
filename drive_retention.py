@@ -76,7 +76,8 @@ class Drive:
                             headers={'Content-Type':f'multipart/mixed; boundary={boundary}'},timeout=(15,45))
                     except requests.RequestException:
                         continue
-                    if response.status_code in (429,500,502,503,504):
+                    if response.status_code in (409,429,500,502,503,504) or (
+                            response.status_code==403 and b'ratelimitexceeded' in response.content.lower()):
                         continue
                     if not response.ok:
                         raise RuntimeError(f'Drive rejected a cleanup batch (HTTP {response.status_code}).')
@@ -92,7 +93,7 @@ class Drive:
                         if not match:
                             raise RuntimeError('A Drive deletion receipt had no status code.')
                         status = int(match[1])
-                        if status in (429,500,502,503,504) or (status==403 and b'ratelimitexceeded' in payload.lower()):
+                        if status in (409,429,500,502,503,504) or (status==403 and b'ratelimitexceeded' in payload.lower()):
                             retries.append(item)
                         elif status not in (204,404):
                             raise RuntimeError(f'Drive could not remove a listed file (HTTP {status}).')
@@ -101,7 +102,7 @@ class Drive:
                         break
                 if pending:
                     raise RuntimeError('Drive throttled cleanup. Remaining files can be inventoried again.')
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(delete_batch,[ids[start:start+75] for start in range(0,len(ids),75)]))
 
 
