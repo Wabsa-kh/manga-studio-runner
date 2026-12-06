@@ -8,10 +8,11 @@ on:
         description: Verify the private production checkpoint without writing anything
         type: boolean
         default: false
-      continuation:
-        description: Internal follow-up for a run that reached its time limit
-        type: boolean
-        default: false
+      continuation_index:
+        description: Internal follow-up number (0–2)
+        type: choice
+        options: ['0', '1', '2']
+        default: '0'
       supabase_trial:
         description: Copy the checkpoint into the isolated Supabase trial and measure its size
         type: boolean
@@ -26,6 +27,10 @@ on:
         default: false
       storage_audit:
         description: Refresh Drive capacity and cleanup eligibility
+        type: boolean
+        default: false
+      finalize_only:
+        description: Finish verified releases and clean their storage without starting new production
         type: boolean
         default: false
       verification_run:
@@ -119,22 +124,24 @@ jobs:
           COLAB_ADC_JSON_8: ${{ secrets.COLAB_ADC_JSON_8 }}
           PYTHONPATH: ${{ github.workspace }}/legacy
           STUDIO_WINDOW: ${{ inputs.verification_run && '8' || (inputs.production_minutes || '40') }}
-          STUDIO_CONTINUATION: ${{ inputs.continuation && '1' || '0' }}
+          STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
           STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
           STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit) && '1' || '0' }}
-          STUDIO_AUTO_TRASH: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          STUDIO_AUTO_TRASH: ${{ (github.event_name == 'schedule' || inputs.finalize_only) && '1' || '0' }}
+          STUDIO_FINALIZE_ONLY: ${{ inputs.finalize_only && '1' || '0' }}
           STUDIO_LEGACY_RETENTION_UNREAD: ${{ vars.STUDIO_LEGACY_RETENTION_UNREAD }}
           STUDIO_TRIAL_DATABASE_URL: ${{ inputs.supabase_trial && secrets.STUDIO_TRIAL_DATABASE_URL || '' }}
           STUDIO_SUPABASE_TRIAL: ${{ inputs.supabase_trial && '1' || '0' }}
           STUDIO_CHECKPOINT_CHECK: ${{ inputs.checkpoint_check && '1' || '0' }}
         run: python -u public_ci.py hosted_job.py --minutes "$STUDIO_WINDOW"
       - name: Continue work after the verified checkpoint
-        if: steps.studio.outputs.continue == 'true' && !inputs.continuation && !inputs.verification_run
+        if: steps.studio.outputs.continue == 'true' && !inputs.verification_run
         env:
           GH_TOKEN: ${{ github.token }}
           STUDIO_WINDOW: ${{ inputs.production_minutes || '40' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
+          STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
         run: |
           set -euo pipefail
           queued=0
@@ -146,7 +153,7 @@ jobs:
             fi
           done
           if [[ "$queued" == "0" ]]; then
-            gh workflow run daily-production.yml --repo "$GITHUB_REPOSITORY" --ref main -f continuation=true \
+            gh workflow run daily-production.yml --repo "$GITHUB_REPOSITORY" --ref main -f continuation_index="$((STUDIO_CONTINUATION + 1))" \
               -f production_minutes="$STUDIO_WINDOW" -f render_backend="$STUDIO_RENDER_BACKEND"
           else
             echo "A pending Studio run already owns the next slot."

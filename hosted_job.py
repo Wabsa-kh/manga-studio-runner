@@ -53,7 +53,7 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
                   AND json_extract(result,'$.reason') LIKE 'Writer acceptance is unknown%'
                   AND (SELECT count(*) FROM request_usage WHERE task_id=task.id AND status='unknown')=2
                   AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)
-                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='writer_operator_retry')""",
+                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action IN ('writer_operator_retry','generation_timeout_recovery'))""",
                 (payload.get("id"),)).rowcount
             if changed != 1:
                 raise ValueError("The writer is no longer eligible for an operator retry.")
@@ -75,7 +75,7 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
                        OR (json_extract(result,'$.reason')='Worker error: TimeoutExpired'
                            AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id)))
                   AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)
-                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='reader_operator_retry')""",
+                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action IN ('reader_operator_retry','generation_timeout_recovery'))""",
                 [(item,) for item in ids]).rowcount
             if changed != len(ids):
                 raise ValueError("One or more reader tasks are no longer eligible for this retry.")
@@ -276,6 +276,10 @@ def report(database):
             if 'count' in plan:
                 lines.append(f"- Legacy cleanup · {plan['count']} files · {plan['bytes']/1024**3:.2f} GiB · "
                              f"{plan['state'].replace('_',' ')}")
+            for slot in audit.get('workspace',{}).get('drives',[]):
+                if slot.get('count'):
+                    lines.append(f"- Drive {slot['slot']} workspace · {slot['count']} unused files · "
+                                 f"{slot['bytes']/1024**3:.2f} GiB · {slot['state']}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             Path(summary).write_text("\n".join(lines)+"\n",encoding="utf-8")
@@ -294,8 +298,13 @@ def pending_soon(database, cutoff, suspended=()):
             AND t.updated+600>unixepoch() AND t.updated+600<=?
             AND (json_extract(t.result,'$.reason') LIKE '%acceptance is unknown%'
                  OR json_extract(t.result,'$.error')='Lease expired repeatedly')
-            AND (SELECT count(*) FROM request_usage u WHERE u.task_id=t.id AND
-                 (u.status='unknown' OR u.settled IS NULL))=1))
+            AND ((SELECT count(*) FROM request_usage u WHERE u.task_id=t.id AND
+                  (u.status='unknown' OR u.settled IS NULL))=1
+              OR (t.kind IN ('read_page','write_unit')
+                  AND (SELECT count(*) FROM request_usage u WHERE u.task_id=t.id AND u.status='unknown' AND u.settled IS NOT NULL)=2
+                  AND NOT EXISTS(SELECT 1 FROM request_usage u WHERE u.task_id=t.id AND u.settled IS NULL)
+                  AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=t.id AND action IN
+                    ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))))))
           AND t.kind NOT IN (SELECT value FROM json_each(?))
           AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||t.kind) AND value='1')
           AND (NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=t.id)
@@ -429,6 +438,7 @@ def hosted(minutes):
         worker_profiles={}
         last_progress=0
         end_reason=None
+        finalize_only = os.environ.get("STUDIO_FINALIZE_ONLY")=="1"
         try:
             for _ in range(30):
                 try:
@@ -460,15 +470,17 @@ def hosted(minutes):
             upgraded = upgrade_unstarted_upscaling(queue)
             if upgraded:
                 print(f"Set the new 4× upscale preset for {upgraded} unstarted projects.",flush=True)
-            restored = recover_known_holds(queue)
-            if restored:
-                print(f"Requeued {restored} known storage or script validation holds.",flush=True)
             next_checkpoint=0
             last_plan=0
-            while time.time()<stop_at-180:
+            if finalize_only:
+                end_reason="release and storage maintenance only"
+            while not finalize_only and time.time()<stop_at-180:
                 now=time.time()
                 if now-last_plan>=45:
                     assign_projects(queue)
+                    restored = recover_known_holds(queue)
+                    if restored:
+                        print(f"Recovered {restored} production tasks from known failures.",flush=True)
                     balance_upscale_queue(queue, colab_slots)
                     save_release_plans(queue, reconcile(cloud))
                     assign_projects(queue)
@@ -589,15 +601,18 @@ def hosted(minutes):
                     snapshot(queue,encrypted,key)
                     drive.save(encrypted)
 
-                if end_reason and minutes>=20 and os.environ.get("STUDIO_AUTO_TRASH")=="1":
+                if end_reason and minutes>=20 and auto_publish:
                     try:
-                        project = next_finished_project(queue, require_upload=True) if auto_publish else None
+                        allow_cleanup = os.environ.get("STUDIO_AUTO_TRASH")=="1"
+                        project = next_finished_project(queue, require_upload=True, finalization_only=not allow_cleanup)
                         if project:
-                            retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline)
-                    except (MediaBlocked, TimeoutError) as error:
-                        print(f"Full release will retry on a later scheduled run. {error}", flush=True)
+                            print("Finalizing a verified full video.", flush=True)
+                            retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline,
+                                   allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
+                    except (MediaBlocked, TimeoutError):
+                        print("Full release deferred. Verified parts and progress were kept.", flush=True)
                     except Exception as error:
-                        print(f"Final archive cleanup will retry on the next scheduled run ({type(error).__name__}).", flush=True)
+                        print(f"Full release needs another production attempt ({type(error).__name__}).", flush=True)
                 if end_reason and minutes>=20 and os.environ.get("STUDIO_STORAGE_AUDIT")=="1":
                     from storage_maintenance import record_storage
 
@@ -621,12 +636,12 @@ def hosted(minutes):
         progress=productive_count(queue)-initial_done
         if (end_reason=="production time limit" and progress>0
                 and continuation_work(queue,available) and os.environ.get("GITHUB_OUTPUT")):
-            if os.environ.get("STUDIO_CONTINUATION")=="1":
+            if int(os.environ.get("STUDIO_CONTINUATION", "0"))>=2:
                 print("Ready work saved for the next scheduled or manual run.",flush=True)
             else:
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a",encoding="utf-8") as output:
                     output.write("continue=true\n")
-                print("Saved ready work for one automatic follow-up.",flush=True)
+                print("Saved ready work for an automatic follow-up.",flush=True)
 
 
 if __name__ == "__main__":

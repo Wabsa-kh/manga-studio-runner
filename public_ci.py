@@ -25,17 +25,25 @@ def main():
     stage_names = r'(?:reading|writing|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
     stages = re.compile(rf'Started stage {stage_names}(?: on Colab slot [0-9]+)?')
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
+    key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
+    recovered = re.compile(r'Recovered [0-9]+ production tasks from known failures\.')
+    cleanup = re.compile(r'(?:Released [0-9]+ rendered clips after verifying the finished parts\.|Full release needs another production attempt \([A-Za-z]+\)\.)')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
                 'Retrieving the verified Drive export.',
                 'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',
-                'Saved ready work for one automatic follow-up.',
+                'Saved ready work for an automatic follow-up.',
+                'Ready work saved for the next scheduled or manual run.',
+                'Finalizing a verified full video.',
+                'Full release verified. Working files are kept for scheduled cleanup.',
+                'Full release deferred. Verified parts and progress were kept.',
+                'Session ended: release and storage maintenance only',
                 'Session ended: no ready work in this session',
                 'Session ended: production time limit'}
     with subprocess.Popen([sys.executable,'-u',script,*sys.argv[2:]], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace') as child:
         for raw in child.stdout:
             line = raw.strip()
-            if line in messages or stages.fullmatch(line) or exhausted.fullmatch(line):
+            if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup)):
                 print(line, flush=True)
         result = child.wait()
     status = 'Production command completed.' if result == 0 else 'Production command needs attention.'

@@ -43,7 +43,7 @@ def upgrade_unstarted_upscaling(queue):
 
 
 def recover_known_holds(queue):
-    """Retry storage failures and give source-commentary validation one fresh attempt."""
+    """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
         rows = db.execute("""SELECT id FROM task WHERE state='review' AND (
           (kind IN ('assemble_written','assemble_legacy','render_written','render_legacy','tts') AND
@@ -63,7 +63,24 @@ def recover_known_holds(queue):
         for task, in rows:
             db.execute("UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),progress=0 WHERE id=?",(task,))
             db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'automatic_recovery_v1',unixepoch(),'{}')",(task,))
-    return len(rows)
+        recovered = db.execute("""UPDATE task SET state='queued',attempts=0,due=0,updated=unixepoch(),
+          worker=NULL,lease=NULL,expires=NULL,progress=0,
+          payload=json_set(payload,CASE kind WHEN 'read_page' THEN '$.prefer_alternate_reader'
+                                             ELSE '$.prefer_evidence_writer' END,json('true'))
+          WHERE state='review' AND updated<=unixepoch()-600
+          AND ((kind='read_page' AND json_extract(result,'$.reason') LIKE 'Provider acceptance is unknown%')
+            OR (kind='write_unit' AND json_extract(result,'$.reason') LIKE 'Writer acceptance is unknown%'))
+          AND (SELECT count(*) FROM request_usage WHERE task_id=task.id AND status='unknown')=2
+          AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
+          AND (NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=task.id)
+            OR EXISTS(SELECT 1 FROM project_task p WHERE p.task_id=task.id AND NOT EXISTS(
+              SELECT 1 FROM control WHERE name='project:'||p.project AND value IN ('paused','archived'))))
+          AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action IN
+            ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
+          RETURNING id""").fetchall()
+        db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
+    return len(rows)+len(recovered)
 
 
 def prepare_editorial_defaults(queue):

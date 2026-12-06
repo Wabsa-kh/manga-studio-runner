@@ -126,6 +126,8 @@ def process(task,cloud,render_slot=0):
                     result=subprocess.run(["colab","--auth","adc",*parts],env=env,
                         capture_output=True,timeout=timeout)
                 except subprocess.TimeoutExpired as exc:
+                    if rendering and parts[0]=="new" and "--gpu" in parts:
+                        raise ColabIssue("Colab timed out while allocating a T4.",True) from exc
                     raise ColabIssue(f"Colab {parts[0]} timed out.",True) from exc
                 if result.returncode:
                     loc=(result.stdout+result.stderr).decode(errors="replace").lower()
@@ -161,9 +163,7 @@ def process(task,cloud,render_slot=0):
                         if interrupted:
                             raise
                         stop_session(20)
-                        session+="-cpu"
-                        print(f"T4 unavailable on slot {slot}. Starting a CPU render for {body['unit']}.",flush=True)
-                        command(["new","-s",session],200)
+                        raise
                     else:
                         job["accelerator"]="T4"
                         (work/"job.json").write_text(json.dumps(job),encoding="utf-8")

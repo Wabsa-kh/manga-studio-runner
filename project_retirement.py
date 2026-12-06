@@ -21,7 +21,7 @@ def save_release_plans(queue, plans):
                            (("release-plan:"+project,json.dumps(scopes)) for project,scopes in plans.items()))
 
 
-def next_finished_project(queue, require_upload, *, only_project=None):
+def next_finished_project(queue, require_upload, *, only_project=None, finalization_only=False):
     """Check the full frozen release plan after production workers have stopped."""
     with closing(sqlite3.connect(queue, timeout=8)) as db:
         for key, raw in db.execute("SELECT name,value FROM control WHERE name LIKE 'release-plan:%' ORDER BY name"):
@@ -32,7 +32,7 @@ def next_finished_project(queue, require_upload, *, only_project=None):
                 continue
             catalog = db.execute("SELECT payload FROM task WHERE id=?", (project,)).fetchone()
             settings = json.loads(catalog[0]) if catalog else {}
-            if only_project is None and settings.get('cleanup_after_upload') is False and db.execute(
+            if only_project is None and (finalization_only or settings.get('cleanup_after_upload') is False) and db.execute(
                 "SELECT 1 FROM control WHERE name=? AND json_extract(value,'$.final_verified')=1",
                 ('retirement:'+project,)).fetchone():
                 continue
@@ -127,7 +127,7 @@ def write_release_index(folder, slug, title, files, final):
     manifest.write_text(json.dumps(collection,ensure_ascii=False,indent=2),encoding="utf-8")
     index=folder/"parts.txt"
     links = [f"Part {row['part']:02} · https://drive.google.com/file/d/{row['drive_file_id']}/view" for row in files]
-    slots = {row['drive_slot'] for row in files}
+    slots = {2, *(row['drive_slot'] for row in files)}
     if final:
         links[:0] = [f"Full video on Drive · https://drive.google.com/file/d/{final['drive_file_id']}/view",
                      f"Full video on YouTube · https://www.youtube.com/watch?v={final['youtube_id']}", ""]
@@ -258,7 +258,19 @@ def delete_records(queue, project):
     return len(exclusive)
 
 
-def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=False, deadline=float('inf')):
+def remove_working_media(folder, media, purge_working):
+    names = folder / 'working-objects.txt'
+    for slot in sorted({slot for slot, _, _ in media}):
+        drive = Archive(folder, slot)
+        selected = [name for store, name, _ in media if store == slot]
+        names.write_text(''.join(name + '\n' for name in selected), encoding='ascii')
+        trash = 'false' if purge_working else 'true'
+        drive.call(drive.target, ['delete', drive.destination, '--files-from-raw', str(names), '--no-traverse',
+                   f'--drive-use-trash={trash}', '--max-delete', str(len(selected)), '--tpslimit', '5'], 1200)
+
+
+def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=False, allow_cleanup=True,
+           reclaim_before_final=False, deadline=float('inf')):
     if not os.environ.get("YOUTUBE_TOKEN_JSON") or not os.environ.get("YOUTUBE_CHANNEL_ID"):
         raise MediaBlocked("Connect the YouTube channel to finish and clean up this title.")
     if next_finished_project(queue, require_upload=True, only_project=project) != project:
@@ -294,6 +306,14 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             save()
         if [part["part"] for part in files]!=list(range(1,len(files)+1)):
             raise ValueError("The finished video sequence is incomplete.")
+        if (reclaim_before_final and allow_cleanup and purge_working and not journal.get('render_cache_removed')
+                and (spec.get('cleanup_after_upload') is not False or force_cleanup)):
+            with closing(sqlite3.connect(queue,timeout=8)) as db:
+                cache = selected_media(db, project, {'render_written'})
+            remove_working_media(folder, cache, purge_working=True)
+            journal['render_cache_removed'] = True
+            save()
+            print(f"Released {len(cache)} rendered clips after verifying the finished parts.",flush=True)
         final = finalize_video(folder,slug,title,files,journal,save,deadline)
         if final is None:
             return
@@ -303,6 +323,9 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             journal['final_verified'] = True
             save()
         print(f"Full video verified on Drive {final['storage_slot']} and privately on YouTube.",flush=True)
+        if not allow_cleanup:
+            print("Full release verified. Working files are kept for scheduled cleanup.",flush=True)
+            return
         if spec.get('cleanup_after_upload') is False and not force_cleanup:
             print("Project cleanup is waiting for the dashboard command.",flush=True)
             return
@@ -316,15 +339,9 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             save()
         if not journal.get("working_media_done"):
             with closing(sqlite3.connect(queue,timeout=8)) as db:
-                media=selected_media(db,project)
-            names=folder/"working-objects.txt"
-            for slot in sorted({slot for slot,_,_ in media}):
-                drive=Archive(folder,slot)
-                selected=[name for store,name,_ in media if store==slot]
-                names.write_text(''.join(name+'\n' for name in selected),encoding="ascii")
-                trash = 'false' if purge_working else 'true'
-                drive.call(drive.target,["delete",drive.destination,"--files-from-raw",str(names),"--no-traverse",
-                           f"--drive-use-trash={trash}","--max-delete",str(len(selected)),"--tpslimit","5"],1200)
+                kinds = {'colab_download','colab_upscale','tts'} if journal.get('render_cache_removed') else None
+                media=selected_media(db,project,kinds)
+            remove_working_media(folder, media, purge_working)
             journal["working_media_done"]=True
             save()
             action = 'Permanently removed' if purge_working else 'Moved to Trash'

@@ -13,13 +13,13 @@ from cloud_media import Archive
 HASH = re.compile(r"[a-f0-9]{64}")
 
 
-def selected_media(db, project):
+def selected_media(db, project, kinds=None):
     rows = db.execute("""SELECT id,kind,payload,result FROM task WHERE id IN(
-      SELECT task_id FROM project_task WHERE project=?) AND state='done'
+      SELECT task_id FROM project_task WHERE project=?) AND state IN ('done','archived')
       AND NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=task.id AND project<>?)
       AND NOT EXISTS(SELECT 1 FROM dependency d WHERE d.prerequisite=task.id AND NOT EXISTS(
         SELECT 1 FROM project_task p WHERE p.task_id=d.task_id AND p.project=?))""",(project,project,project)).fetchall()
-    cleanup_kinds = {'colab_download','colab_upscale','render_written','tts'}
+    cleanup_kinds = {'colab_download','colab_upscale','render_written','tts'} if kinds is None else kinds
     exclusive = {row[0] for row in rows if row[1] in cleanup_kinds}
     protected = {digest for a,b in db.execute("""SELECT payload,result FROM task WHERE NOT EXISTS(
         SELECT 1 FROM project_task WHERE task_id=task.id AND project=?) OR EXISTS(
