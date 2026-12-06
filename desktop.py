@@ -121,6 +121,7 @@ def serve(only, open_dashboard):
     groups = {
         "reading": {"probe", "read_page"},
         "writing": {"write_unit"},
+        "presentation": {"write_editorial"},
         "voice": {"tts", "transcribe"},
         "media": {"render_legacy", "assemble_legacy", "render_written", "assemble_written"},
     }

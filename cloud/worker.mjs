@@ -91,6 +91,7 @@ const projectStages={
  reading:["read_page"],
  upscale:["colab_upscale"],
  writing:["write_unit"],
+ presentation:["write_editorial"],
  voice:["tts"],
  render:["render_written","render_legacy"],
  videos:["assemble_written","assemble_legacy","publish_private"],
@@ -102,7 +103,9 @@ const animeUpscale="animevideo-v3-4x";
 const validUpscale=v=>v===undefined || v===animeUpscale;
 const editorialSettings=v=>v===undefined || (v && typeof v==="object" &&
  ["intro","outro","credits"].every(key=>typeof v[key]==="string"&&v[key].length<=360)&&
- (v.cta===undefined || (typeof v.cta==="string"&&v.cta.length<=360))&&
+ ["cta","intro_direction","outro_direction","cta_direction"].every(key=>v[key]===undefined || (typeof v[key]==="string"&&v[key].length<=360))&&
+ (v.include_outro===undefined || typeof v.include_outro==="boolean")&&
+ (v.card_style===undefined || ['manga','paper'].includes(v.card_style))&&
  ["recap","subscribe"].every(key=>typeof v[key]==="boolean"));
 const releaseSettings=p=> (p.release_mode===undefined || ["parts_and_full","full_only"].includes(p.release_mode)) &&
  (p.cleanup_after_upload===undefined || typeof p.cleanup_after_upload==="boolean");
@@ -234,7 +237,7 @@ async function handle(req,env,ctx) {
     FROM project_task p JOIN task t ON t.id=p.task_id
     LEFT JOIN project_task_label l ON l.project=p.project AND l.task_id=t.id
     LEFT JOIN task w ON w.id=json_extract(t.payload,'$.writer')
-    WHERE p.project=? AND t.kind IN ('archive_chapter','colab_download','read_page','write_unit','render_written')`).bind(project).all();
+    WHERE p.project=? AND t.kind IN ('archive_chapter','colab_download','read_page','write_unit','write_editorial','render_written')`).bind(project).all();
    for(const row of rows.results){
     const chapter=named.get(row.chapter||(row.label||"").split(" / Page ")[0]);
     if(!chapter)continue;
@@ -329,9 +332,29 @@ async function handle(req,env,ctx) {
  if(path==="/worker/production-state"){
   if(!Array.isArray(d.ids)||d.ids.length>150||d.ids.some(id=>!ok(id,240)))return json({error:"Invalid production receipt IDs"},400);
   const result=await db.prepare(`SELECT id,state,
-    CASE WHEN kind IN ('colab_download','archive_chapter','render_written') AND state='done' THEN result END AS result
+    CASE WHEN kind IN ('colab_download','archive_chapter','render_written','write_editorial') AND state='done' THEN result END AS result
     FROM task WHERE id IN (SELECT value FROM json_each(?))`).bind(compact(d.ids)).all();
   return json({tasks:result.results});
+ }
+ if(path==="/worker/production-editorial"){
+  const roles=['intro','outro','cta'];
+  if(!ok(d.series,240)||!ok(d.title,200)||!d.directions||!Object.keys(d.directions).length||
+     Object.entries(d.directions).some(([role,text])=>!roles.includes(role)||!ok(text,360)))
+   return json({error:"Invalid presentation directions"},400);
+  if(!await db.prepare("SELECT 1 FROM task WHERE id=? AND kind IN ('archive_catalog','colab_discover')").bind(d.series).first())
+   return json({error:"Project was not found"},404);
+  const spec={series:d.series,title:d.title,directions:Object.fromEntries(roles.filter(role=>d.directions[role]).map(role=>[role,d.directions[role]]))};
+  const id='editorial:'+await digest(compact(spec));
+  await db.batch([
+   db.prepare("UPDATE task SET state='archived',updated=? WHERE kind='write_editorial' AND json_extract(payload,'$.series')=? AND id<>? AND state IN ('queued','review')")
+     .bind(t,d.series,id),
+   db.prepare("INSERT OR IGNORE INTO task(id,kind,payload,due,updated) VALUES(?,'write_editorial',?,?,?)")
+     .bind(id,compact(spec),t,t),
+   db.prepare("UPDATE task SET state='queued',due=?,updated=?,attempts=0 WHERE id=? AND state='archived'").bind(t,t,id),
+   db.prepare("INSERT OR IGNORE INTO project_task(project,task_id) VALUES(?,?)").bind(d.series,id),
+  ]);
+  const row=await db.prepare("SELECT state,result FROM task WHERE id=?").bind(id).first();
+  return json(row);
  }
  if(path==="/api/import-series") {
   if(!hex(d.manifest)||!ok(d.title,200)||(d.lead!=null&&!hex(d.lead))||
@@ -467,13 +490,18 @@ async function handle(req,env,ctx) {
   }
   const speech=[];
   if(d.editorial!==undefined){
-   if(!d.editorial||!['opening','closing'].every(key=>typeof d.editorial[key]==='string'&&d.editorial[key].length<=1600))
+   const named=['intro','recap','outro','credits','cta'];
+   const roles=Object.hasOwn(d.editorial??{},'opening')?['opening','closing']:named;
+   if((d.card_style!==undefined&&!['manga','paper'].includes(d.card_style))||!d.editorial||typeof d.editorial!=='object'||Object.entries(d.editorial).some(([key,text])=>
+      !roles.includes(key)||typeof text!=='string'||text.length>1600))
     return json({error:"Invalid opening or closing narration"},400);
    spec.editorial={};
-   spec.editorial_text={opening:d.editorial.opening.trim(),closing:d.editorial.closing.trim()};
-   for(const key of ['opening','closing']){
-    const text=d.editorial[key].trim();
+   if(d.card_style==='paper')spec.card_style='paper';
+   spec.editorial_text={};
+   for(const key of roles){
+    const text=(d.editorial[key]||'').trim();
     if(!text)continue;
+    spec.editorial_text[key]=text;
     const speechId='tts:'+d.drive_slot+':'+await digest(text);
     spec.editorial[key]=speechId;
     speech.push({speechId,text});
@@ -575,8 +603,9 @@ async function handle(req,env,ctx) {
   const prior=JSON.parse(project.payload);
   const locked=await db.prepare("SELECT 1 FROM control WHERE name=?").bind('retirement:'+d.id).first();
   const upscaleChanged=d.upscaling!==undefined&&d.upscaling!==Boolean(prior.upscale_profiles?.length);
-  const sameMessages=upscaleOnly||(['intro','outro','credits','cta'].every(key=>(d.editorial[key]||'')===(prior.editorial?.[key]||''))&&
-   ['recap','subscribe'].every(key=>d.editorial[key]===(prior.editorial?.[key]??true)));
+  const sameMessages=upscaleOnly||(['intro','outro','credits','cta','intro_direction','outro_direction','cta_direction'].every(key=>(d.editorial[key]||'')===(prior.editorial?.[key]||''))&&
+   ['recap','subscribe','include_outro'].every(key=>(d.editorial[key]??true)===(prior.editorial?.[key]??true))&&
+   (d.editorial.card_style||'manga')===(prior.editorial?.card_style||'manga'));
   if(locked&&(upscaleChanged||(!upscaleOnly&&(d.release_mode!==(prior.release_mode||'parts_and_full')||compact(d.part_minutes)!==compact(prior.part_minutes||[45,60])||
      !sameMessages))))
    return json({error:"Only cleanup settings can change during finalization"},409);
@@ -594,7 +623,10 @@ async function handle(req,env,ctx) {
    spec.upscale_profiles=d.upscaling?profiles:[];
    if(d.upscaling)spec.upscale_model=animeUpscale;
   }
-  await db.prepare("UPDATE task SET payload=?,updated=? WHERE id=?").bind(compact(spec),t,d.id).run();
+  await db.batch([
+   db.prepare("UPDATE task SET payload=?,updated=? WHERE id=?").bind(compact(spec),t,d.id),
+   ...(!sameMessages?[db.prepare("UPDATE task SET state='archived',updated=? WHERE kind='write_editorial' AND json_extract(payload,'$.series')=? AND state IN ('queued','review')").bind(t,d.id)]:[]),
+  ]);
   return json({ok:true});
  }
  if(path==="/api/stage") {

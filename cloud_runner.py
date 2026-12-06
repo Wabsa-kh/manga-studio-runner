@@ -1,5 +1,6 @@
 """GitHub worker for D1 tasks. Credentials remain in GitHub environment secrets."""
 import base64
+from copy import deepcopy
 import json
 import mimetypes
 import os
@@ -114,6 +115,9 @@ def read_page(task,body,credentials):
         photo.verify()
         mime=Image.MIME[photo.format]
     schema=reader_schema()
+    google_schema = deepcopy(schema)
+    panel_schema = google_schema['properties']['pages']['items']['properties']['panels']['items']['properties']
+    panel_schema['subject_region'] = panel_schema['region']
     model_routes=[dict(provider="google",id="gemini-3.1-flash-lite",rpm=4,rpd=100),
                   dict(provider="google",id="gemini-3.5-flash-lite",rpm=4,rpd=100)]
     if body.get("prefer_alternate_reader"):
@@ -148,11 +152,14 @@ def read_page(task,body,credentials):
                     request={"systemInstruction":{"parts":[{"text":READ+
                             "\nExtract author recaps, previews, side stories, and bonus scenes fully. "
                             "Use uncertainties to label their editorial role when the page establishes it. "
-                            "Only non-story credits and advertisements are metadata."}]},
+                            "Only non-story credits and advertisements are metadata. When visible, include "
+                            "subject_region as a box around the main face or interacting characters, including "
+                            "their complete heads. Keep it inside the panel and omit it when uncertain. "
+                            "Do not use a speech bubble as the subject region."}]},
                         "contents":[{"role":"user","parts":[{"text":json.dumps(payload)},
                         {"inlineData":{"mimeType":mime,"data":image}}]}],
                         "generationConfig":{"responseMimeType":"application/json",
-                        "responseJsonSchema":schema,"maxOutputTokens":12000}}
+                            "responseJsonSchema":google_schema,"maxOutputTokens":12000}}
                 else:
                     url="https://openrouter.ai/api/v1/chat/completions"
                     headers={"Authorization":"Bearer "+key}
@@ -200,22 +207,89 @@ def read_page(task,body,credentials):
             except ValueError:
                 validation_rejected=True
                 break
-            if schema_errors(schema,parsed) or [x["page_id"] for x in parsed["pages"]]!=[page]:
+            if schema_errors(google_schema if provider=='google' else schema,parsed) or [x["page_id"] for x in parsed["pages"]]!=[page]:
                 validation_rejected=True
                 break
             original=parsed["pages"][0]
             kind=original.pop("page_kind");story=original.pop("story_content_present")
+            subjects = []
+            for panel in original['panels']:
+                subject = panel.pop('subject_region',None)
+                box = panel['region']
+                if (subject and box['left']<=subject['left']<subject['right']<=box['right']
+                        and box['top']<=subject['top']<subject['bottom']<=box['bottom']):
+                    subjects.append({'panel_box': normalized_box(box), 'subject_box':normalized_box(subject)})
             evidence,errors,warnings=candidate_from_output({"pages":[original]}, {"page_id":page},1000)
             if errors:
                 validation_rejected=True
                 break
             return "done",{"page_id":page,"sha256":body["sha256"],"model":route["id"],
                            "drive_slot":body.get("drive_slot",1),"archive":body.get("archive","legacy"),
-                           "page_kind":kind,"story":story,"evidence":evidence,"warnings":warnings},0
+                           "page_kind":kind,"story":story,"evidence":evidence,"warnings":warnings,
+                           "subjects":subjects},0
     if transient:return "deferred",{"reason":"The eligible reader keys could not complete the request.", "key_sweep_exhausted":True},180
     if local_wait:return "deferred",{"reason":"The reader keys are on cooldown or have reached their request budgets.", "key_sweep_exhausted":True},180
     if validation_rejected:return "review",{"reason":"Reader candidates failed evidence validation."},0
     return "deferred",{"reason":"No configured Gemini reader key could authorize the request.", "key_sweep_exhausted":True},900
+
+def normalized_box(box):
+    x,y,right,bottom = (box[key] for key in ('left','top','right','bottom'))
+    return [x/1000,y/1000,(right-x)/1000,(bottom-y)/1000]
+
+
+def write_editorial(task, body, credentials):
+    """Draft reusable spoken clips from the owner's directions, without story inputs."""
+    roles = list(body['directions'])
+    schema = {'type':'object','properties':{role:{'type':'string'} for role in roles},
+              'required':roles,'additionalProperties':False}
+    request = {
+        'systemInstruction': {'parts':[{'text':
+            'Write only the requested short voiceover clips for a manga recap channel. Each clip must '
+            'stand on its own. Follow the supplied direction in simple, spoken language. At most '
+            'two short sentences per clip. Do not add any story events, details, claims about the '
+            'chapter, links, names or rewards absent from the title or directions. Do not write '
+            'stage directions or labels. These clips may be reused across parts, including the final '
+            'part, so avoid promising a next part. Return only the requested JSON fields.'}]},
+        'contents':[{'role':'user','parts':[{'text':json.dumps({'title':body['title'],'directions':body['directions']},ensure_ascii=False)}]}],
+        'generationConfig':{'responseMimeType':'application/json','responseJsonSchema':schema,'maxOutputTokens':500},
+    }
+    for model in ('gemini-3.8-flash','gemini-3.5-flash-lite'):
+        route = dict(provider='google',id=model,rpm=2,rpd=12)
+        for row in candidates(credentials,route,cloud):
+            reservation = cloud('/worker/reserve',usage(task,route,row))['reserved']
+            if not reservation:
+                continue
+            receipt = dict(id=task['id'],lease=task['lease'],reservation=reservation)
+            started = time.monotonic()
+            try:
+                response = requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                    headers={'x-goog-api-key':row['api_key']},json=request,timeout=(15,45),allow_redirects=False)
+            except requests.RequestException:
+                cloud('/worker/settle',{**receipt,'status':'unknown','elapsed_ms':round((time.monotonic()-started)*1000)})
+                return 'omitted',{'reason':'Presentation draft timed out. Using the built-in messages.'},0
+            try:
+                data = response.json() if response.ok else {}
+            except ValueError:
+                data = {}
+            counts = data.get('usageMetadata',{})
+            cloud('/worker/settle',{**receipt,'status':str(response.status_code),'retry_seconds':retry_after(response),
+                  'input_tokens':counts.get('promptTokenCount'),'output_tokens':counts.get('candidatesTokenCount'),
+                  'elapsed_ms':round((time.monotonic()-started)*1000)})
+            if response.status_code in (401,403,404,429,502,503,504):
+                continue
+            candidate = (data.get('candidates') or [{}])[0]
+            parts = candidate.get('content',{}).get('parts',[])
+            try:
+                output = json.loads(''.join(part.get('text','') for part in parts if not part.get('thought')))
+            except ValueError:
+                output = None
+            if candidate.get('finishReason')=='STOP' and isinstance(output,dict) and set(output)==set(roles) and all(
+                    isinstance(text,str) and 0<len(text.strip())<=360 for text in output.values()):
+                return 'done',{'messages':{key:value.strip() for key,value in output.items()},'model':model},0
+            return 'omitted',{'reason':'Presentation draft did not validate. Using the built-in messages.'},0
+    return 'deferred',{'reason':'Presentation writer keys are unavailable. Story renders can continue.',
+                       'key_sweep_exhausted':True},180
+
 
 def transcribe_audio(task,body,credentials):
     """Transcribe a verified archive WAV and retain the word timestamps."""
@@ -422,6 +496,8 @@ def main():
             elif task["kind"]=="write_unit":
                 from cloud_writer import process
                 outcome,result,delay=process(task,json.loads(task["payload"]),credentials,cloud,usage,restore_original)
+            elif task["kind"]=="write_editorial":
+                outcome,result,delay=write_editorial(task,json.loads(task['payload']),credentials)
             elif task["kind"]=="publish_private":
                 from cloud_publish import publish_verified
                 from cloud_media import MediaBlocked

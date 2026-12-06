@@ -80,6 +80,46 @@ class NvencSubprocess:
 
 def render(data, audio, target):
     from manga_bot import render_v11
+    import numpy as np
+
+    base_frames = render_v11.Frames
+
+    class DirectedFrames(base_frames):
+        def frame(self, moment):
+            shots = self.data['shots']
+            index = next((i for i,shot in enumerate(shots) if shot['start']<=moment<shot['end']),len(shots)-1)
+            shot = shots[index]
+            mode = shot['transition']
+            span = min(self.cfg['transition_seconds'],shot['duration']/5)
+            remaining = shot['end']-moment
+            if mode not in ('cut','paper_dip','paper_wipe_down') or not 0<=remaining<span or index+1>=len(shots):
+                return super().frame(moment)
+            front = self.image(shot,moment-shot['start'])
+            if mode=='cut':
+                return front
+            following = shots[index+1]
+            back = self.image(following,0)
+            progress = render_v11.ease(1-remaining/span)
+            if mode=='paper_dip':
+                _, paper = self.source(following)
+                fill = np.empty_like(front)
+                fill[:]=paper
+                if progress<0.5:
+                    return self.cv.addWeighted(front,1-progress*2,fill,progress*2,0)
+                return self.cv.addWeighted(fill,2-progress*2,back,progress*2-1,0)
+            height = self.cfg['height']
+            edge = progress*(height+56)-28
+            mask = np.clip((edge-np.arange(height)+28)/56,0,1)[:,None,None].astype(np.float32)
+            return (front*(1-mask)+back*mask).astype(np.uint8)
+
+    render_v11.Frames = DirectedFrames
+    try:
+        return render_with_hardware(data,audio,target,render_v11)
+    finally:
+        render_v11.Frames = base_frames
+
+
+def render_with_hardware(data, audio, target, render_v11):
     from manga_bot.core import Attention
 
     encoder_check = {}

@@ -265,6 +265,8 @@ def join_verified(archive, clips, body, ffmpeg, ffprobe, progress):
 
 
 def part_timeline(clips, final, body, ffprobe, fps):
+    from editorial import CLOSING_ROLES, OPENING_ROLES
+
     def frames(video):
         value=subprocess.check_output([ffprobe,"-v","error","-select_streams","v:0","-show_entries",
              "stream=nb_frames","-of","csv=p=0",str(video)],timeout=60,text=True).strip()
@@ -272,53 +274,96 @@ def part_timeline(clips, final, body, ffprobe, fps):
             raise MediaBlocked("Final edit could not be verified to the frame.")
         return int(value)
 
-    opening=frames(clips[0]) if clips[0].name=="opening-segment.mp4" else 0
-    closing=frames(clips[-1]) if clips[-1].name=="closing-segment.mp4" else 0
+    def segments(roles):
+        available = {clip.stem: clip for clip in clips}
+        return [(role, frames(available[f'{role}-segment'])) for role in roles if f'{role}-segment' in available]
+
+    prepend = segments(('opening', *OPENING_ROLES))
+    append = segments((*CLOSING_ROLES, 'closing'))
+    opening = sum(length for _,length in prepend)
+    closing = sum(length for _,length in append)
     total=frames(final)
     if opening+closing>=total:
         raise MediaBlocked("Final edit does not contain a verified story interval.")
-    ranges=[]
-    if opening:
-        ranges.append({"kind":"opening","start_frame":0,"end_frame":opening,
-                       "text":body.get("editorial_text",{}).get("opening","")})
-    ranges.append({"kind":"story","start_frame":opening,"end_frame":total-closing})
-    if closing:
-        ranges.append({"kind":"closing","start_frame":total-closing,"end_frame":total,
-                       "text":body.get("editorial_text",{}).get("closing","")})
+    ranges = []
+    position = 0
+    for role,length in [*prepend, ('story', total-opening-closing), *append]:
+        entry = {'kind':role, 'start_frame':position, 'end_frame':position+length}
+        if role != 'story':
+            entry['text'] = body.get('editorial_text',{}).get(role,'')
+        ranges.append(entry)
+        position += length
     return {"fps":fps,"frames":total,"ranges":ranges}
 
 
-def add_editorial_clips(archive, clips, settings, inputs, ffmpeg, ffprobe, *, normalized=False):
+def presentation_card(path, role, title, width, height):
+    from PIL import Image, ImageDraw, ImageFont
+
+    background = Image.new('RGB',(width,height),'#f6f2e9')
+    draw = ImageDraw.Draw(background)
+    left = round(width*0.116)
+    baseline = round(height*0.43)
+    ink = '#272522'
+    labels = {'opening':'Introduction','intro':'Introduction','recap':'Previously',
+              'closing':'Closing','outro':'Closing','credits':'Credits','cta':'Thanks for watching'}
+    draw.line((left,baseline,left+width*0.055,baseline),fill='#88694e',width=max(2,height//185))
+    draw.text((left,baseline-height*0.055),labels[role],fill=ink,font=ImageFont.load_default(size=max(16,height//30)))
+    value = ' '.join((title or 'Manga recap').split())
+    size = height//12
+    font = ImageFont.load_default(size=size)
+    while size>18 and draw.textlength(value,font=font)>width*0.77:
+        size -= 2
+        font = ImageFont.load_default(size=size)
+    while len(value)>1 and draw.textlength(value,font=font)>width*0.77:
+        value = value[:-2].rstrip('… ')+'…'
+    draw.text((left,baseline+height*0.035),value,fill=ink,font=font)
+    background.save(path)
+
+
+def add_editorial_clips(archive, clips, settings, inputs, ffmpeg, ffprobe, *, normalized=False,
+                        card_style='manga',title=None):
+    from editorial import CLOSING_ROLES, OPENING_ROLES
     from render_tasks import inspect_video
 
-    output = list(clips)
-    for role, adjacent in (("opening", clips[0]), ("closing", clips[-1])):
-        speech_id = settings.get(role)
-        if not speech_id:
+    sides = []
+    for opening, adjacent, roles in ((True, clips[0], ('opening', *OPENING_ROLES)),
+                                     (False, clips[-1], (*CLOSING_ROLES, 'closing'))):
+        side = []
+        sides.append(side)
+        used = [role for role in roles if role in settings]
+        if not used:
             continue
         info = inspect_video(adjacent,ffprobe)
-        still = archive.root/f"{role}-still.png"
-        seek = 0 if role=="opening" else max(0,info["duration"]-0.25)
-        subprocess.run([ffmpeg,"-v","error","-y","-ss",str(seek),"-i",str(adjacent),"-frames:v","1",str(still)],
-                       check=True,capture_output=True,timeout=120)
-        if not still.is_file():
-            raise MediaBlocked("Could not extract the frame for a part transition.")
-        receipt = inputs[speech_id]
-        audio = archive.get_output("speech",receipt,archive.root/f"{role}.wav",".wav")
-        sound = ["-i",str(audio),"-af","adelay=450:all=1,apad"]
-        duration = float(receipt["audio_seconds"])+0.9
+        still = archive.root/('open-still.png' if opening else 'close-still.png')
+        seek = 0 if opening else max(0,info["duration"]-0.25)
+        if card_style=='manga':
+            subprocess.run([ffmpeg,"-v","error","-y","-ss",str(seek),"-i",str(adjacent),"-frames:v","1",str(still)],
+                           check=True,capture_output=True,timeout=120)
+            if not still.is_file():
+                raise MediaBlocked("Could not extract the frame for a part transition.")
         quality,rate,buffer = ("17","10M","20M") if info["width"]>=1920 else ("19","6M","12M")
         constraints = ["-maxrate",rate,"-bufsize",buffer] if normalized else ["-threads","4"]
-        target=archive.root/f"{role}-segment.mp4"
-        subprocess.run([ffmpeg,"-v","error","-y","-loop","1","-framerate",info["fps"],"-i",str(still),*sound,
-                        "-t",str(duration),"-c:v","libx264","-preset","veryfast","-crf",quality,*constraints,
-                        "-pix_fmt","yuv420p","-c:a","aac","-b:a","160k","-ar",str(info["audio_rate"]),
-                        "-ac",str(info["audio_channels"]),str(target)],check=True,capture_output=True,timeout=180)
-        if role=="opening":
-            output.insert(0,target)
-        else:
-            output.append(target)
-    return output
+        for i,role in enumerate(used):
+            if card_style=='paper':
+                still = archive.root/f'{role}-card.png'
+                presentation_card(still,role,title,info['width'],info['height'])
+            receipt = inputs[settings[role]]
+            audio = archive.get_output('speech',receipt,archive.root/f'{role}.wav','.wav')
+            pad = 0.24 if i==0 else 0.10
+            duration = float(receipt['audio_seconds'])+pad+0.20
+            effects = []
+            if opening and i==0:
+                effects = ['-vf','fade=t=in:d=0.18:color=white']
+            elif not opening and i==len(used)-1:
+                effects = ['-vf',f'fade=t=out:st={max(0,duration-0.22):.3f}:d=0.22:color=white']
+            target = archive.root/f'{role}-segment.mp4'
+            subprocess.run([ffmpeg,'-v','error','-y','-loop','1','-framerate',info['fps'],'-i',str(still),
+                            '-i',str(audio),'-af',f'adelay={round(pad*1000)}:all=1,apad',*effects,
+                            '-t',str(duration),'-c:v','libx264','-preset','veryfast','-crf',quality,*constraints,
+                            '-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-ar',str(info['audio_rate']),
+                            '-ac',str(info['audio_channels']),str(target)],check=True,capture_output=True,timeout=180)
+            side.append(target)
+    return [*sides[0], *clips, *sides[1]]
 
 
 def assemble_verified(archive,rows,body,order,inputs,progress):
@@ -340,7 +385,8 @@ def assemble_verified(archive,rows,body,order,inputs,progress):
             progress(10 + int(60 * (i + 1) / len(order)))
         clips=[preloaded[unit] for unit in order]
         if editorial is not None:
-            clips=add_editorial_clips(archive,clips,editorial,by_id,ffmpeg,ffprobe)
+            clips=add_editorial_clips(archive,clips,editorial,by_id,ffmpeg,ffprobe,
+                                      card_style=body.get('card_style','manga'),title=body.get('title'))
         signatures = [stream_signature(clip,ffprobe) for clip in clips]
         if signatures[0] and all(signature == signatures[0] for signature in signatures):
             try:
@@ -372,7 +418,8 @@ def assemble_verified(archive,rows,body,order,inputs,progress):
         output.append(chunk)
         progress(10+int(70*(i+1)/len(order)))
     if editorial is not None:
-        output=add_editorial_clips(archive,output,editorial,by_id,ffmpeg,ffprobe,normalized=True)
+        output=add_editorial_clips(archive,output,editorial,by_id,ffmpeg,ffprobe,normalized=True,
+                                   card_style=body.get('card_style','manga'),title=body.get('title'))
     return {**join_verified(archive,output,body,ffmpeg,ffprobe,progress),"assembly":"normalized"}
 
 def process(task,cloud):

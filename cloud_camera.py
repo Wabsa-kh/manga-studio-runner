@@ -60,20 +60,22 @@ def prefilter_pages(camera, folder, *, area_only=False, monochrome_pages=()):
         shot["source_path"], shot["source_sha256"] = proxies[shot["source_path"]]
 
 
-def polish_camera(camera, pages):
+def polish_camera(camera, pages, beats=()):
     """Use deliberate transfers and small, continuous moves during long holds."""
     from manga_bot.camera_v11 import pose
 
     config = camera["config"]
-    config.update(drift=0, zoom_drift=0, yaw_degrees=0)
-    camera["version"] = "vnext-paper-camera-2"
-    for shot in camera["shots"]:
+    config.update(drift=0, zoom_drift=0, yaw_degrees=0.18, motion_blur=0)
+    camera["version"] = "vnext-story-camera-3"
+    intent = {beat['id']:beat.get('intent') for beat in beats}
+    shots = camera['shots']
+    for number,shot in enumerate(shots):
         targets = shot.get("targets", [])
         moves = []
         current = shot["initial"]
         page = pages[shot["page_id"]]
         prior_frame = None
-        for target in targets:
+        for target_number,target in enumerate(targets):
             frame = target["pose"]
             start, stop = target["at"], target["until"]
             distance = math.hypot((frame["x"] - current["x"]) / 1920,
@@ -82,40 +84,58 @@ def polish_camera(camera, pages):
             prior_frame = frame
             arrival = start
             if change:
-                travel = min(config["move_seconds"], max(0, stop - start) * 0.27)
+                travel = min(config['move_seconds'], max(0,stop-start)*0.23, 0.19+distance*0.55)
                 if travel > 0:
                     moves.append({"at": start, "duration": travel, "from": current, "to": frame,
                                   "role": "panel_transfer"})
                     arrival += travel
                     current = frame
             hold = stop - arrival
-            if hold < 2.6:
+            if hold < 1.8:
                 continue
             # Preserve the subject bounds. The extra margin gives long holds a
             # small forward move without resetting to the start before a cut.
             x, y, width, height = target["subject_box"]
             padding = dict(config, zoom_relax=1.0)
             ceiling = pose((x, y, width, height), (x, y, width, height), page, padding)["z"]
-            ratio = min(1.035, ceiling / current["z"])
-            if ratio >= 1.006:
+            z = current['z']
+            logical_width = 1080 * page['size'][0] / page['size'][1]
+            left = 960 + current['x'] + z * logical_width * (x - 0.5)
+            top = 540 + current['y'] + z * 1080 * (y - 0.5)
+            right = left + z * logical_width * width
+            bottom = top + z * 1080 * height
+            horizontal = [(left - 30,'x',-1),(1890 - right,'x',1)]
+            vertical = [(top - 30,'y',-1),(1050 - bottom,'y',1)]
+            fit = min(930/max(1,960-left,right-960),510/max(1,540-top,bottom-540))
+            ratio = min(1.044, 1+hold*0.007, ceiling/z, fit)
+            if ratio >= 1.009 and (target.get('kind')=='character' or target_number % 3==0):
                 end = {key: value * ratio for key, value in current.items()}
                 role = "ken_burns_push"
             else:
-                z = current["z"]
-                logical_width = 1080 * page["size"][0] / page["size"][1]
-                left = 960 + current["x"] + z * logical_width * (x - 0.5)
-                top = 540 + current["y"] + z * 1080 * (y - 0.5)
-                right = left + z * logical_width * width
-                bottom = top + z * 1080 * height
-                # Travel one way within a 24px subject guard on the paper canvas.
-                room = [(left - 24, "x", -1), (1896 - right, "x", 1),
-                        (top - 24, "y", -1), (1056 - bottom, "y", 1)]
-                limit, axis, direction = max(room)
-                if limit < 10:
+                x_room, _, x_direction = max(horizontal)
+                y_room, _, y_direction = max(vertical)
+                if max(x_room,y_room)<10:
                     continue
-                end = {**current, axis: current[axis] + direction * min(24, limit)}
-                role = "ken_burns_pan"
+                travel = min(34,hold*6)
+                x_move = x_direction*min(max(0,x_room),travel*(0.45 if height>width else 1))
+                y_move = y_direction*min(max(0,y_room),travel*(1 if height>width else 0.45))
+                if max(abs(x_move),abs(y_move)) < 8:
+                    continue
+                end = {**current,'x':current['x']+x_move,'y':current['y']+y_move}
+                role = 'ken_burns_track'
             moves.append({"at": arrival + 0.12, "duration": hold - 0.24,
                           "from": current, "to": end, "role": role})
             current = end
         shot["moves"] = moves
+        if number+1<len(shots):
+            following = shots[number+1]
+            entrance = following.get('cues',[])
+            scene_intent = intent.get(entrance[0]['beat_id']) if entrance else None
+            if shot['duration']<2.7 or following['duration']<2.0:
+                shot['transition']='cut'
+            elif scene_intent=='transition' and targets and targets[-1]['subject_box'][3]>0.36:
+                shot['transition']='paper_wipe_down'
+            elif scene_intent=='transition' and shot['duration']>=5:
+                shot['transition']='paper_dip'
+            elif scene_intent=='dialogue':
+                shot['transition']='cut' if shot['duration']<5 else 'dissolve'

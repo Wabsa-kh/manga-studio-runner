@@ -320,7 +320,7 @@ def productive_count(database):
     with closing(sqlite3.connect(database, timeout=8)) as db:
         return db.execute("""
             SELECT count(*) FROM task WHERE state IN ('done','omitted')
-              AND kind IN ('colab_discover','colab_download','colab_upscale','read_page',
+              AND kind IN ('colab_discover','colab_download','colab_upscale','read_page','write_editorial',
                            'write_unit','tts','render_written','assemble_written','render_legacy','assemble_legacy','publish_private')
         """).fetchone()[0]
 
@@ -404,6 +404,7 @@ def hosted(minutes):
         finish_video_at=stop_at+(30*60 if minutes>=20 else 0)-45
         renders = RENDER_KINDS
         groups = {"reading": {"read_page", "probe", "transcribe"}, "writing": {"write_unit"},
+                  "presentation": {"write_editorial"},
                   "speech": {"tts"}, "render-1": renders, "render-2": renders,
                   "assembly": {"assemble_written", "assemble_legacy"}}
         auto_publish=bool(os.environ.get("YOUTUBE_TOKEN_JSON") and os.environ.get("YOUTUBE_CHANNEL_ID"))
@@ -599,7 +600,16 @@ def hosted(minutes):
             try:
                 def save_cleanup():
                     snapshot(queue,encrypted,key)
-                    drive.save(encrypted)
+                    for attempt,delay in enumerate((0,15,45),1):
+                        if delay:
+                            time.sleep(delay)
+                        try:
+                            drive.save(encrypted)
+                            return
+                        except CheckpointUnavailable:
+                            if attempt==3:
+                                raise
+                            print("Release checkpoint pending. Retrying Drive verification.",flush=True)
 
                 if end_reason and minutes>=20 and auto_publish:
                     try:

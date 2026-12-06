@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 from animevideo_upscale import ANIME_UPSCALE
-from editorial import DEFAULT_EDITORIAL, part_messages
+from editorial import DEFAULT_EDITORIAL, part_segments
 from part_planner import plan_parts
 
 
@@ -146,6 +146,17 @@ def reconcile(cloud):
 
     for catalog in cloud("/worker/production-series", {})["series"]:
         spec = json.loads(catalog["payload"])
+        presentation = dict(spec.get('editorial') or {})
+        directions = {role: presentation.get(role+'_direction','').strip() for role in ('intro','outro','cta')
+                      if not presentation.get(role,'').strip() and presentation.get(role+'_direction','').strip()
+                      and (role!='outro' or presentation.get('include_outro',True))
+                      and (role!='cta' or presentation.get('subscribe',True))}
+        editorial_ready = True
+        if directions and spec.get('release_mode')!='full_only':
+            editorial = cloud('/worker/production-editorial', {'series':catalog['id'], 'title':spec['title'], 'directions':directions})
+            editorial_ready = editorial['state'] in ('done','omitted')
+            if editorial['state']=='done':
+                presentation.update(json.loads(editorial['result'])['messages'])
         chapters = json.loads(catalog["result"])["chapters"]
         drive = spec["drive_slot"]
         archive = spec.get("archive", "vnext")
@@ -260,12 +271,15 @@ def reconcile(cloud):
                               minimum=minimum, maximum=maximum)
             parts = plan["parts"]
             previous_count = sum(len(part["units"]) for part in frozen)
+            if not editorial_ready:
+                continue
             for number, part in enumerate(parts[len(frozen):], spec.get("first_part", 1) + len(frozen)):
                 control={}
                 if spec.get('release_mode')!='full_only' and isinstance(spec.get("editorial"),dict):
                     prior = rendered[previous_count-1].get("recap_tail","") if previous_count else ""
                     final = complete and previous_count+len(part["units"])==len(rendered)
-                    control["editorial"] = part_messages(spec["editorial"],prior,final)
+                    control["editorial"] = part_segments(presentation,prior,final)
+                    control['card_style'] = presentation.get('card_style','manga')
                 cloud("/worker/production-assemble", {
                     "part": f"part-{number:03}", "drive_slot": drive, "title": spec.get("title"),
                     "series": catalog["id"], "scope": part,

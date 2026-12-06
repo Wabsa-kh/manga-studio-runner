@@ -22,7 +22,7 @@ def main():
         if field in inputs:
             env[variable] = str(inputs[field])
     summary = env.pop('GITHUB_STEP_SUMMARY', None)
-    stage_names = r'(?:reading|writing|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
+    stage_names = r'(?:reading|writing|presentation|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
     stages = re.compile(rf'Started stage {stage_names}(?: on Colab slot [0-9]+)?')
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
@@ -36,6 +36,7 @@ def main():
                 'Finalizing a verified full video.',
                 'Full release verified. Working files are kept for scheduled cleanup.',
                 'Full release deferred. Verified parts and progress were kept.',
+                'Release checkpoint pending. Retrying Drive verification.',
                 'Session ended: release and storage maintenance only',
                 'Session ended: no ready work in this session',
                 'Session ended: production time limit'}

@@ -199,12 +199,20 @@ details[open]>summary{margin-bottom:9px}
  <label><input name="cleanup_after_upload" type="checkbox" checked style="width:auto"> Clean up working files automatically after the full upload is verified</label>
 </template>
 <template id="editorial-fields">
+ <p class="note">Each segment is added after the story is rendered. Exact wording takes priority over a writing direction.</p>
  <label>Intro message <small>(optional)</small><input name="intro" maxlength="360" placeholder="Exact words to speak at the start"></label>
  <label>Outro message <small>(optional)</small><input name="outro" maxlength="360" placeholder="Use the default closing if blank"></label>
  <label>Call to action <small>(optional)</small><input name="cta" maxlength="360" placeholder="Use the default subscribe message if blank"></label>
  <label>Supporter credits <small>(optional)</small><input name="credits" maxlength="360" placeholder="Exact names or acknowledgment to read"></label>
+ <label>Segment look<select name="card_style"><option value="manga">Manga artwork</option><option value="paper">Paper cards</option></select></label>
+ <details><summary>Write messages from my instructions</summary>
+  <label>Intro direction<input name="intro_direction" maxlength="360" placeholder="Welcome viewers in one relaxed sentence"></label>
+  <label>Outro direction<input name="outro_direction" maxlength="360" placeholder="Thank viewers briefly, without teasing a plot twist"></label>
+  <label>Call-to-action direction<input name="cta_direction" maxlength="360" placeholder="Invite viewers to comment with their favorite moment"></label>
+ </details>
  <label><input name="recap" type="checkbox" checked style="width:auto"> Brief recap from the previous part</label>
- <label><input name="subscribe" type="checkbox" checked style="width:auto"> Include a short subscribe message</label>
+ <label><input name="include_outro" type="checkbox" checked style="width:auto"> Include a closing message</label>
+ <label><input name="subscribe" type="checkbox" checked style="width:auto"> Include a call to action</label>
 </template>
 <div id="view-activity" class="stack" hidden>
  <div class="view-title"><h1>Activity</h1><p class="note">Check what’s running, pause work, or inspect a failure.</p></div>
@@ -297,6 +305,7 @@ const stages=[
  ['Download',['colab_discover','colab_download']],
  ['Read pages',['read_page']],
  ['Write scripts',['write_unit']],
+ ['Draft presentation',['write_editorial']],
  ['Generate narration',['tts']],
  ['Upscale',['colab_upscale']],
  ['Render and assemble',['render_written','assemble_written','render_legacy','assemble_legacy']],
@@ -350,8 +359,10 @@ $('open-intake').onclick=()=>{
 };
 $('close-intake').onclick=()=>$('intake').close();
 function editorialValues(form){
- return {intro:form.elements.intro.value.trim(),outro:form.elements.outro.value.trim(),credits:form.elements.credits.value.trim(),cta:form.elements.cta.value.trim(),
-         recap:form.elements.recap.checked,subscribe:form.elements.subscribe.checked};
+ const fields=['intro','outro','credits','cta','intro_direction','outro_direction','cta_direction'];
+ return {...Object.fromEntries(fields.map(key=>[key,form.elements[key].value.trim()])),
+         recap:form.elements.recap.checked,subscribe:form.elements.subscribe.checked,include_outro:form.elements.include_outro.checked,
+         card_style:form.elements.card_style.value};
 }
 function releaseValues(form){
  const minimum=Number(form.elements.part_min.value),maximum=Number(form.elements.part_max.value);
@@ -477,6 +488,7 @@ const tracks=[
  ['reading','Page reading','pages',['read_page']],
  ['upscale','Upscaling','batches',['colab_upscale']],
  ['writing','Script','units',['write_unit']],
+ ['presentation','Presentation','drafts',['write_editorial']],
  ['voice','Narration','clips',['tts']],
  ['render','Renders','units',['render_written','render_legacy']],
  ['videos','Videos','parts',['assemble_written','assemble_legacy']],
@@ -559,10 +571,11 @@ function renderProjectWorkspace(){
   form.elements.part_min.value=project.part_minutes[0];form.elements.part_max.value=project.part_minutes[1];
   form.elements.cleanup_after_upload.checked=project.cleanup_after_upload!==false;
   form.elements.upscaling.checked=project.upscaling;
-  for(const key of ['intro','outro','credits','cta'])form.elements[key].value=project.editorial?.[key]||'';
-  for(const key of ['recap','subscribe'])form.elements[key].checked=project.editorial?.[key]??true;
+  for(const key of ['intro','outro','credits','cta','intro_direction','outro_direction','cta_direction'])form.elements[key].value=project.editorial?.[key]||'';
+  for(const key of ['recap','subscribe','include_outro'])form.elements[key].checked=project.editorial?.[key]??true;
+  form.elements.card_style.value=project.editorial?.card_style||'manga';
   const finalizing=project.finalization&&!['Waiting for final parts','Ready to finalize'].includes(project.finalization);
-  for(const key of ['release_mode','part_min','part_max','intro','outro','credits','cta','recap','subscribe','upscaling'])
+  for(const key of ['release_mode','part_min','part_max','intro','outro','credits','cta','intro_direction','outro_direction','cta_direction','recap','subscribe','include_outro','card_style','upscaling'])
    form.elements[key].disabled=Boolean(finalizing);
   $('editorial-dialog').showModal();
  };

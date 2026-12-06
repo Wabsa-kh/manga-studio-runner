@@ -37,7 +37,7 @@ def join_speech(archive, speech, target):
     return frames / wanted[2]
 
 
-def match_focus_phrases(beats, timing, index):
+def match_focus_phrases(beats, timing, index, layouts=None):
     """Precompute exact, unique source phrases present in a beat's narration."""
     cues = {cue["beat_id"]: cue for cue in timing["cues"]}
     result = {}
@@ -73,12 +73,32 @@ def match_focus_phrases(beats, timing, index):
                 continue
             at, phrase = min(matches)
             panels.add(panel)
-            named.append({"at": at, "phrase": " ".join(phrase), "anchor": {"source_ids": [ref],
-                         "subject_box": source["panel"], "panel_box": source["panel"], "kind": "panel"}})
+            anchor = next((anchor for anchor in (layouts or {}).get(source['page_id'],{}).get('anchors',[])
+                           if ref in anchor['source_ids']), None)
+            geometry = anchor or {'subject_box':source['panel'],'panel_box':source['panel'],'kind':'panel'}
+            named.append({'at':at,'phrase':' '.join(phrase),'anchor':{**geometry,'source_ids':[ref]}})
         # Keep the lead panel when a single later mention was the only match.
         if len(named) > 1 and panels == required_panels and min(row["at"] for row in named) - cue["start"] < 1.1:
-            result[beat["id"]] = sorted(named, key=lambda row: row["at"])
+            ordered = sorted(named,key=lambda row:row['at'])
+            sequence = [index[row['anchor']['source_ids'][0]]['order'] for row in ordered]
+            if sequence == sorted(sequence):
+                result[beat["id"]] = ordered
     return result
+
+
+def subject_layouts(readings, index):
+    layouts = {}
+    for row in readings:
+        anchors = []
+        refs = [item for item in index.values() if item['page_id']==row['page_id']]
+        for subject in row.get('subjects',[]):
+            box = subject['panel_box']
+            matched = [item for item in refs if all(abs(left-right)<0.003 for left,right in zip(item['panel'],box))]
+            if matched:
+                anchors.append({**subject,'panel_box':matched[0]['panel'],'source_ids':[item['id'] for item in matched],
+                                'kind':'character','confidence':0.85})
+        layouts[row['page_id']] = {'anchors':anchors}
+    return layouts
 
 
 def speech_timing(archive, audio, draft, transcribe):
@@ -192,13 +212,14 @@ def render_written(archive, task, body, progress):
     inputs_ready = time.monotonic()
     progress(35)
     timing = speech_timing(archive, audio, draft, transcribe)
-    focus = match_focus_phrases(draft["beats"], timing, index)
-    camera = plan(draft["beats"], timing["cues"], index, pages, {},
+    layouts = subject_layouts(readings,index)
+    focus = match_focus_phrases(draft["beats"], timing, index, layouts)
+    camera = plan(draft["beats"], timing["cues"], index, pages, layouts,
                   {"width": 1920, "height": 1080, "fps": 30, "crf": 17,
                    "drift": 0.0015, "zoom_drift": 0.001, "yaw_degrees": 0.28,
-                   "move_seconds": 0.48, "minimum_hold": 1.6,
+                   "move_seconds": 0.46, "minimum_hold": 1.45, "zoom_relax":0.92,
                    "transitions": ["wipe_right", "dissolve", "wipe_left"]}, focus)
-    polish_camera(camera, pages)
+    polish_camera(camera, pages, draft['beats'])
     if anime:
         camera["config"].update(interpolation="cubic",motion_blur=0)
     coverage = panel_coverage(camera, readings, pages)

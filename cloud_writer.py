@@ -80,6 +80,11 @@ Direct the pacing around the story. Give consequential dialogue, reveals and
 turning points their own beats with the details the manga establishes. Compress
 repeat actions and routine transitions. Let important information land before
 moving scenes. Preserve the original order of reveals and flashbacks.
+When the manga establishes a new place, a time jump, or a remembered scene,
+orient the listener briefly before the next exchange. Let a setup, its reveal,
+and a visible reaction land in their shown order. Carry the last established
+action into a chapter opening if it actually continues. Keep interrupted events
+unresolved until their outcome appears. Write only story narration here.
 """}]},
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {
