@@ -1,6 +1,7 @@
 """Plan and trash verified obsolete objects from the legacy production Drive."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import configparser
 from contextlib import closing
 from datetime import datetime, timezone
@@ -58,12 +59,11 @@ class Drive:
         if not settings.get('client_id') or not settings.get('client_secret'):
             raise KeyError('The profile uses rclone-managed OAuth credentials.')
         token = json.loads(settings['token'])
-        credentials = Credentials(None, refresh_token=token['refresh_token'],
-                                  token_uri='https://oauth2.googleapis.com/token',
-                                  client_id=settings['client_id'],client_secret=settings['client_secret'])
-        with AuthorizedSession(credentials) as session:
-            for start in range(0,len(ids),75):
-                pending = ids[start:start+75]
+        def delete_batch(pending):
+            credentials = Credentials(None,refresh_token=token['refresh_token'],
+                                      token_uri='https://oauth2.googleapis.com/token',
+                                      client_id=settings['client_id'],client_secret=settings['client_secret'])
+            with AuthorizedSession(credentials) as session:
                 for wait in (0,2,5,12,30):
                     if wait:
                         time.sleep(wait)
@@ -101,6 +101,8 @@ class Drive:
                         break
                 if pending:
                     raise RuntimeError('Drive throttled cleanup. Remaining files can be inventoried again.')
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(delete_batch,[ids[start:start+75] for start in range(0,len(ids),75)]))
 
 
 def object_path(digest):
