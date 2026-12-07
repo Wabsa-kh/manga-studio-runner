@@ -242,6 +242,7 @@ def render_written(archive, task, body, progress):
         "unit": body["unit"], "source": "vnext", "duration_seconds": seconds,
         "text_sha256": draft["text_sha256"], "boundary": draft["boundary"], "chapters": draft["chapters"],
         "panel_coverage": coverage, "timings_seconds": timings, "encoder": rendered["encoder"],
+        "alignment_cache": timing.get('signature'),
         "encoder_check": rendered["encoder_check"], "camera_backend": rendered["camera_backend"],
         "camera_check": rendered["camera_check"],
         "upscale_model": body.get("upscale_model"),

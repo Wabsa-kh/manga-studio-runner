@@ -212,7 +212,7 @@ def checked_put(drive, path, contents, folder):
         raise RuntimeError("Could not verify the updated archive record.")
 
 
-def trash_prepared(drive, report, folder, checkpoint, timeout=900):
+def trash_prepared(drive, report, folder, checkpoint, timeout=900, *, purge=False):
     """Resume an interrupted cleanup only if both archive pointers still belong to it."""
     original = report["source_pointers"]
     replacements = report["new_pointers"]
@@ -235,7 +235,8 @@ def trash_prepared(drive, report, folder, checkpoint, timeout=900):
     names = folder/"objects.txt"
     names.write_text("".join(path+"\n" for path in paths), encoding="ascii")
     drive.run("delete", drive.root+"objects", "--files-from-raw", str(names), "--no-traverse",
-              "--drive-use-trash=true", "--max-delete", str(len(paths)), "--checkers", "5", "--tpslimit", "6", timeout=timeout)
+              f"--drive-use-trash={'false' if purge else 'true'}", "--max-delete", str(len(paths)),
+              "--checkers", "5", "--tpslimit", "6", timeout=timeout)
     report["state"]="trashed"
     checkpoint()
 

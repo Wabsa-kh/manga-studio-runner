@@ -27,10 +27,12 @@ def main():
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
     recovered = re.compile(r'Recovered [0-9]+ production tasks from known failures\.')
+    compilation = re.compile(r'(?:Preparing Part [0-9]+ of [0-9]+\.|Compilation failed during (?:part preparation|final join) \((?:runner disk full|invalid video timestamps|runner memory exhausted|invalid video data|encoder error)\)\.)')
     cleanup = re.compile(r'(?:Released [0-9]+ rendered clips after verifying the finished parts\.|'
                          r'Full release needs another production attempt \([A-Za-z]+\)\.|'
                          r'Removed [0-9]+ obsolete legacy (?:manifests|objects) \([0-9]+\.[0-9]+ GiB\)\.|'
-                         r'Removed [0-9]+ unreferenced workspace files from Drive [0-9]+\.)')
+                         r'Removed [0-9]+ unreferenced workspace files from Drive [0-9]+\.|'
+                         r'Removed [0-9]+ working and cache files from verified finished parts\.)')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
                 'Retrieving the verified Drive export.',
                 'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',
@@ -39,6 +41,9 @@ def main():
                 'Finalizing a verified full video.',
                 'Full release verified. Working files are kept for scheduled cleanup.',
                 'Full release deferred. Verified parts and progress were kept.',
+                'Drive video copies removed after the full private YouTube upload was verified.',
+                'Full private YouTube video verified.',
+                'Project working-file cleanup deferred. Verified finished parts were kept.',
                 'Release checkpoint pending. Retrying Drive verification.',
                 'Session ended: release and storage maintenance only',
                 'Session ended: no ready work in this session',
@@ -47,7 +52,7 @@ def main():
                           stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace') as child:
         for raw in child.stdout:
             line = raw.strip()
-            if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup)):
+            if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup, compilation)):
                 print(line, flush=True)
         result = child.wait()
     status = 'Production command completed.' if result == 0 else 'Production command needs attention.'

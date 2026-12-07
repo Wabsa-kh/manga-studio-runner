@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: vnext-private-youtube
+  group: studio-hosted-single-owner
   cancel-in-progress: false
 jobs:
   upload:

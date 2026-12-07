@@ -45,6 +45,29 @@ def selected_media(db, project, kinds=None):
     return sorted((slot,name,size) for (slot,name),size in assets.items())
 
 
+def selected_metadata(db, project):
+    """Return exact cache addresses for tasks owned solely by a retired project."""
+    rows = db.execute("""SELECT id,kind,payload,result FROM task WHERE id IN(
+      SELECT task_id FROM project_task WHERE project=?) AND state IN ('done','archived')
+      AND NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=task.id AND project<>?)
+      AND NOT EXISTS(SELECT 1 FROM dependency d WHERE d.prerequisite=task.id AND NOT EXISTS(
+        SELECT 1 FROM project_task p WHERE p.task_id=d.task_id AND p.project=?))""",(project,project,project))
+    files = set()
+    shared_alignment = {row[0] for row in db.execute("""SELECT json_extract(result,'$.alignment_cache') FROM task t
+      WHERE kind='render_written' AND (NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=t.id AND project=?)
+      OR EXISTS(SELECT 1 FROM project_task WHERE task_id=t.id AND project<>?))""",(project,project))}
+    for task,kind,raw,receipt in rows:
+        slot = json.loads(raw).get('drive_slot')
+        if slot not in range(2,9):
+            continue
+        if kind in ('colab_discover','colab_download','colab_upscale','render_written','render_legacy'):
+            files.add((slot,f'receipts/{hashlib.sha256(task.encode()).hexdigest()}.json',0))
+        signature = json.loads(receipt or '{}').get('alignment_cache') if kind=='render_written' else None
+        if signature and signature not in shared_alignment and HASH.fullmatch(signature):
+            files.add((slot,f'alignment/{signature[:2]}/{signature}.json',0))
+    return sorted(files)
+
+
 def cleanup_project(queue, project, confirmed, checkpoint):
     key='project_cleanup:'+project
     with closing(sqlite3.connect(queue,timeout=8)) as db:

@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from cloud_media import checksum
+from cloud_media import MediaBlocked, checksum
 from drive_retention import Drive, PRIVATE
 from render_tasks import inspect_video, media_tools
 
@@ -36,6 +36,18 @@ def execution_timeout(deadline, limit=None):
     return None if remaining==float('inf') else remaining
 
 
+def encode(command, stage, deadline):
+    result = subprocess.run(command,capture_output=True,timeout=execution_timeout(deadline))
+    if result.returncode==0:
+        return
+    details = result.stderr.decode(errors='replace').lower()
+    reasons = {'no space left':'runner disk full','non-monoton':'invalid video timestamps',
+               'cannot allocate memory':'runner memory exhausted','invalid data':'invalid video data'}
+    reason = next((label for needle,label in reasons.items() if needle in details),'encoder error')
+    print(f'Compilation failed during {stage} ({reason}).',flush=True)
+    raise MediaBlocked(f'Compilation failed during {stage} ({reason}).')
+
+
 def normalize(ffmpeg, source, target, part, deadline=float('inf')):
     interval=story_interval(part)
     video="scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30"
@@ -43,11 +55,12 @@ def normalize(ffmpeg, source, target, part, deadline=float('inf')):
     if interval:
         start,end,fps=interval
         video=f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,"+video
-        audio=f"atrim=start={float(start/fps):.9f}:end={float(end/fps):.9f},asetpts=PTS-STARTPTS,"+audio
-    subprocess.run([ffmpeg,"-v","error","-xerror","-y","-i",str(source),"-map","0:v:0","-map","0:a:0",
+        duration=float((end-start)/fps)
+        audio=f"atrim=start={float(start/fps):.9f}:end={float(end/fps):.9f},asetpts=PTS-STARTPTS,{audio},apad,atrim=duration={duration:.9f}"
+    encode([ffmpeg,"-v","error","-xerror","-y","-i",str(source),"-map","0:v:0","-map","0:a:0",
                     "-vf",video,"-af",audio,"-c:v","libx264","-preset","veryfast","-crf","17",
                     "-pix_fmt","yuv420p","-c:a","flac","-ac","1",str(target)],
-                   check=True,timeout=execution_timeout(deadline))
+           'part preparation',deadline)
 
 
 def compile_collection(collection, output, connections, scratch=None, *, deadline=float('inf')):
@@ -90,9 +103,9 @@ def compile_collection(collection, output, connections, scratch=None, *, deadlin
         listing=folder/"ordered.txt"
         listing.write_text(''.join(f"file '{path.name}'\n" for path in normalized),encoding="ascii")
         final=Path(destination)/"compilation.mp4"
-        subprocess.run([ffmpeg,"-v","error","-xerror","-y","-f","concat","-safe","1","-i",str(listing),
+        encode([ffmpeg,"-v","error","-xerror","-y","-f","concat","-safe","1","-i",str(listing),
                         "-c:v","copy","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final)],
-                       check=True,timeout=execution_timeout(deadline))
+               'final join',deadline)
         verified=inspect_video(final,ffprobe)
         if verified["width"]!=1920 or verified["height"]!=1080 or verified["duration"]<=0:
             raise ValueError("The compilation did not verify at 1080p.")

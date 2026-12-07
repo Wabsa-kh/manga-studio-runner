@@ -196,7 +196,7 @@ details[open]>summary{margin-bottom:9px}
   <label>Minimum minutes<input name="part_min" type="number" required min="5" max="180" value="45"></label>
   <label>Maximum minutes<input name="part_max" type="number" required min="5" max="180" value="60"></label>
  </div></fieldset>
- <label><input name="cleanup_after_upload" type="checkbox" checked style="width:auto"> Clean up working files automatically after the full upload is verified</label>
+ <label><input name="cleanup_after_upload" type="checkbox" checked style="width:auto"> Clear this project’s Drive files after the full private YouTube upload is verified</label>
 </template>
 <template id="editorial-fields">
  <p class="note">Each segment is added after the story is rendered. Exact wording takes priority over a writing direction.</p>
@@ -556,7 +556,7 @@ function renderProjectWorkspace(){
   const cleanup=project.finalization==='Ready for cleanup';
   finish.textContent=cleanup?'Clean up now':'Finalize or retry';
   finish.onclick=()=>{
-   if(cleanup&&!window.confirm('Permanently delete this project’s working files? The finished release is kept.'))return;
+   if(cleanup&&!window.confirm('Permanently remove this project’s working files and video copies from Drive after verifying its full private YouTube upload?'))return;
    void control('/api/retire-project',{id:project.id,keep_finished:true,force_cleanup:cleanup});
   };
   controls.append(finish);

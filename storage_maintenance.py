@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,8 @@ from hosted_resources import configured_slots, DRIVE_RESERVE
 WORK_FILE = re.compile(
     r"(?:objects/[a-f0-9]{2}/[a-f0-9]{62}|renders/[a-f0-9]{2}/[a-f0-9]{64}\.mp4|"
     r"speech/[a-f0-9]{2}/[a-f0-9]{64}\.wav|alignment/[a-f0-9]{2}/[a-f0-9]{64}\.json|"
-    r"(?:receipts|private-upload-receipts)/[a-f0-9]{64}\.json)"
+    r"(?:receipts|private-upload-receipts)/[a-f0-9]{64}\.json|"
+    r"desktop-backups/queue-weekday-[0-6]\.sqlite\.aes)"
 )
 ARCHIVE_INDEX = re.compile(r'[a-z0-9-]+/compilation\.json')
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]+')
@@ -83,18 +85,25 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=
           OR (?=0 AND kind IN ('archive_catalog','colab_discover') AND state='done' AND NOT EXISTS(
             SELECT 1 FROM control WHERE name='retirement:'||task.id AND json_extract(value,'$.final_verified')=1))
           LIMIT 1""", (int(finalization_only),)).fetchone()
-        if active:
+        if active and not finalization_only:
             return {"state": "production_or_release_active", "drives": []}
-        references = {digest for row in db.execute("SELECT payload,result FROM task UNION ALL SELECT value,NULL FROM control WHERE name LIKE 'retirement:%'")
+        references = {digest for row in db.execute("""SELECT payload,result FROM task UNION ALL
+                      SELECT value,NULL FROM control WHERE name LIKE 'retirement:%' OR name LIKE 'archived-release:%'""")
                       for value in row if value for digest in re.findall(r'[a-f0-9]{64}',value)}
+        references.update(hashlib.sha256(task.encode()).hexdigest() for task, in db.execute(
+            "SELECT id FROM task WHERE kind IN ('colab_discover','colab_download','colab_upscale','render_written','render_legacy')"))
+        unfinished_release = db.execute("""SELECT 1 FROM task WHERE kind IN ('archive_catalog','colab_discover') AND state='done'
+          AND NOT EXISTS(SELECT 1 FROM control WHERE name='retirement:'||task.id AND json_extract(value,'$.final_verified')=1) LIMIT 1""").fetchone()
     if checkpoint:
         checkpoint()
     apply = apply or bool(checkpoint)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=1 if finalization_only else 7)
+    fully_idle = not active and not unfinished_release
+    cutoff = datetime.now(timezone.utc) - timedelta(days=0 if fully_idle else 1 if finalization_only else 7)
     results = []
     seen_ids = set()
-    categories = ('objects','renders','speech') if finalization_only else (
-        'objects','renders','speech','alignment','receipts','private-upload-receipts')
+    categories = ('objects','renders','speech','receipts','private-upload-receipts')
+    if fully_idle:
+        categories += ('alignment','desktop-backups')
     with TemporaryDirectory(prefix="studio-idle-cleanup-") as temp:
         for slot, settings in sorted(drives.items(), key=lambda item: int(item[0])):
             drive = Drive(settings, 'manga-studio-vnext')

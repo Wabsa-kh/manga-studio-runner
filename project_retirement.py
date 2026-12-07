@@ -9,9 +9,9 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import time
 
-from cloud_media import Archive, MediaBlocked, MediaNotFound
+from cloud_media import Archive, MediaBlocked, MediaNotFound, checksum
 from drive_retention import Drive, load_manifests, object_path, prepare_manifests, trash_prepared
-from project_retention import selected_media
+from project_retention import selected_media, selected_metadata
 
 
 def save_release_plans(queue, plans):
@@ -143,23 +143,25 @@ def write_release_index(folder, slug, title, files, final):
         print(f"Verified finished parts and compilation index on Drive {slot} in finished/{slug}.",flush=True)
 
 
-def finalize_video(folder, slug, title, files, journal, save, deadline):
+def finalize_video(folder, slug, title, files, journal, save, deadline, *, youtube_only=False, whole_parts=False):
     from cloud_media import StorageHold
     from cloud_publish import private_video_processed, publish_verified
     from compile_parts import compile_collection, execution_timeout, story_interval
     from render_tasks import inspect_video, media_tools
 
     intervals = [story_interval(part) for part in files]
-    if any(interval is None for interval in intervals):
+    if any(interval is None for interval in intervals) and not (whole_parts and all(interval is None for interval in intervals)):
         raise MediaBlocked("The final compilation needs verified story ranges for all parts.")
-    duration = sum(float((end-start)/fps) for start,end,fps in intervals)
+    duration = (sum(float((end-start)/fps) for start,end,fps in intervals if start is not None)
+                if all(intervals) else sum(float(part['duration']) for part in files))
     if duration > 12*60*60:
         raise MediaBlocked("The story is longer than YouTube's 12-hour upload limit.")
 
     archive = Archive(folder, files[0]["drive_slot"])
-    receipt = journal.get("final_export")
+    direct = journal.get('direct_compilation')
+    receipt = journal.get('final_export') or direct
     local = None
-    if not receipt:
+    if not receipt or (direct and not journal.get('youtube_id')):
         local = folder/"full.mp4"
         drives = {part['drive_slot']: archive.on_slot(part['drive_slot']) for part in files}
         connections = {str(slot): {"config":str(drive.target),"remote":drive.remote} for slot,drive in drives.items()}
@@ -170,15 +172,24 @@ def finalize_video(folder, slug, title, files, journal, save, deadline):
             raise MediaBlocked("The final compilation duration does not match the complete story.")
         if local.stat().st_size > 256_000_000_000:
             raise MediaBlocked("The final compilation exceeds YouTube's file-size limit.")
-        try:
-            receipt = {**meta, **archive.put_video(local,"parts",timeout=execution_timeout(deadline,5400)),
-                       "full_compilation":True}
-        except StorageHold:
-            raise MediaBlocked("A Drive needs enough space to save the final video and resume the upload.") from None
-        if not receipt['drive_file_id']:
-            raise MediaBlocked("Drive did not identify the verified final video.")
-        journal['final_export'] = receipt
-        save()
+        if youtube_only or direct:
+            digest = checksum(local)
+            if direct and direct['sha256']!=digest:
+                raise MediaBlocked('The rebuilt compilation differs from the saved upload. The parts were preserved.')
+            receipt = direct or {**meta,'sha256':digest,'bytes':local.stat().st_size,'storage_slot':2,'full_compilation':True}
+            if not direct:
+                direct = journal['direct_compilation'] = receipt
+                save()
+        else:
+            try:
+                receipt = {**meta, **archive.put_video(local,"parts",timeout=execution_timeout(deadline,5400)),
+                           "full_compilation":True}
+            except StorageHold:
+                raise MediaBlocked("A Drive needs enough space to save the final video and resume the upload.") from None
+            if not receipt['drive_file_id']:
+                raise MediaBlocked("Drive did not identify the verified final video.")
+            journal['final_export'] = receipt
+            save()
 
     if not journal.get("youtube_id"):
         journal['youtube_id'] = publish_verified(receipt, receipt['storage_slot'],
@@ -188,6 +199,8 @@ def finalize_video(folder, slug, title, files, journal, save, deadline):
     if not private_video_processed(youtube_id):
         print("The private full video is on YouTube and is still processing. Cleanup will resume on a later run.", flush=True)
         return None
+    if direct:
+        return {**receipt,'youtube_id':youtube_id}
 
     drive = archive.on_slot(receipt['storage_slot'])
     name = f"finished/{slug}/Full Manga.mp4"
@@ -225,7 +238,7 @@ def remove_upload_checkpoints(queue, project, folder, files, final):
 def remove_internal_parts(folder, slug, files, final):
     for part in files:
         name = f"finished/{slug}/Part {part['part']:02}.mp4"
-        if part['object'] != name or part['drive_file_id'] == final['drive_file_id']:
+        if part['object'] != name or part['drive_file_id'] == final.get('drive_file_id'):
             raise MediaBlocked("An internal part does not match its cleanup record.")
         drive = Archive(folder, part['drive_slot'])
         path = drive.destination+"/"+name
@@ -234,6 +247,100 @@ def remove_internal_parts(folder, slug, files, final):
             if current.get('ID') != part['drive_file_id'] or current.get('Size') != part['bytes']:
                 raise MediaBlocked("An internal part changed before cleanup.")
             drive.call(drive.target,["deletefile",path,"--drive-use-trash=false"],75)
+
+
+def remove_release_exports(folder, slug, files, final):
+    """Remove Drive copies only when their IDs and sizes match the release journal."""
+    name = f'finished/{slug}/Full Manga.mp4'
+    full_on_drive = None
+    if final.get('drive_file_id'):
+        if final.get('object')!=name:
+            raise MediaBlocked('The full video does not match its cleanup record.')
+        drive = Archive(folder,final['storage_slot'])
+        path = f'{drive.destination}/{name}'
+        current = export_stat(drive,path)
+        if current:
+            if current.get('ID')!=final['drive_file_id'] or current.get('Size')!=final['bytes']:
+                raise MediaBlocked('The archived full video changed before cleanup.')
+            full_on_drive = (drive,path)
+
+    remove_internal_parts(folder,slug,files,final)
+    if full_on_drive:
+        drive,path = full_on_drive
+        drive.call(drive.target,['deletefile',path,'--drive-use-trash=false'],75)
+
+    for slot in sorted({2,final['storage_slot'],*(item['drive_slot'] for item in files)}):
+        drive = Archive(folder,slot)
+        root = f'{drive.destination}/finished/{slug}'
+        manifest = f'{root}/compilation.json'
+        if export_stat(drive,manifest):
+            record = json.loads(drive.call(drive.target,['cat',manifest],60))
+            indexed_final = (record.get('final') or {}).get('drive_file_id')
+            saved_ids = [item['drive_file_id'] for item in files]
+            indexed_ids = [item.get('drive_file_id') for item in record.get('parts',[])]
+            if indexed_final!=final.get('drive_file_id') or (not indexed_final and indexed_ids!=saved_ids):
+                raise MediaBlocked('A different release owns this Drive index.')
+            index = f'{root}/parts.txt'
+            if export_stat(drive,index):
+                drive.call(drive.target,['deletefile',index,'--drive-use-trash=false'],75)
+            drive.call(drive.target,['deletefile',manifest,'--drive-use-trash=false'],75)
+
+
+def retire_archived_release(queue, slug, checkpoint, deadline):
+    """Finalize a previously archived collection whose working queue no longer exists."""
+    from cloud_publish import private_video_processed
+
+    if not re.fullmatch(r'[a-z0-9-]{1,160}',slug):
+        raise ValueError('Select an exact Studio archive folder.')
+    key = 'archived-release:'+slug
+    with closing(sqlite3.connect(queue,timeout=8)) as db:
+        raw = db.execute('SELECT value FROM control WHERE name=?',(key,)).fetchone()
+    journal = json.loads(raw[0]) if raw else {}
+    with TemporaryDirectory(prefix='studio-retire-archive-') as directory:
+        folder = Path(directory)
+
+        def save():
+            with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+                db.execute('INSERT OR REPLACE INTO control(name,value) VALUES(?,?)',(key,json.dumps(journal)))
+            checkpoint()
+
+        if 'release_parts' not in journal:
+            home = Archive(folder,2)
+            path = f'{home.destination}/finished/{slug}/compilation.json'
+            archive = json.loads(home.call(home.target,['cat',path],60))
+            title,files = archive['title'],archive['parts']
+            if not files or not isinstance(title,str) or not title.strip() or archive.get('final'):
+                raise MediaBlocked('This archived collection is missing parts or already has a full release record.')
+            for index,part in enumerate(files,1):
+                name = f'finished/{slug}/Part {index:02}.mp4'
+                if (part['part']!=index or part['object']!=name or not re.fullmatch(r'[a-f0-9]{64}',part['sha256'])
+                        or part['drive_slot'] not in range(2,9) or not part['drive_file_id'] or part['bytes']<1):
+                    raise MediaBlocked('An archived part did not match its recorded location and checksum.')
+                drive = home.on_slot(part['drive_slot'])
+                receipt = export_stat(drive,f'{drive.destination}/{name}')
+                if not receipt or receipt.get('ID')!=part['drive_file_id'] or receipt.get('Size')!=part['bytes']:
+                    raise MediaBlocked('Could not verify an archived part on Drive.')
+            with closing(sqlite3.connect(queue,timeout=8)) as db:
+                if db.execute("SELECT 1 FROM task WHERE json_extract(result,'$.drive_file_id') IN (SELECT value FROM json_each(?)) LIMIT 1",
+                              (json.dumps([part['drive_file_id'] for part in files]),)).fetchone():
+                    raise MediaBlocked('A production project still owns an archived part.')
+            journal.update(release_parts=files,title=title)
+            save()
+        files = journal['release_parts']
+        final = journal.get('verified_release') or finalize_video(folder,slug,journal['title'],files,journal,save,deadline,
+                                                                 youtube_only=True,whole_parts=True)
+        if final is None or not private_video_processed(final['youtube_id']):
+            return False
+        if not journal.get('verified_release'):
+            journal['verified_release'] = final
+            save()
+        remove_upload_checkpoints(queue,'',folder,files,final)
+        remove_release_exports(folder,slug,files,final)
+    with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        db.execute('DELETE FROM control WHERE name=?',(key,))
+    checkpoint()
+    print('Drive video copies removed after the full private YouTube upload was verified.',flush=True)
+    return True
 
 
 def delete_records(queue, project):
@@ -267,6 +374,31 @@ def remove_working_media(folder, media, purge_working):
         trash = 'false' if purge_working else 'true'
         drive.call(drive.target, ['delete', drive.destination, '--files-from-raw', str(names), '--no-traverse',
                    f'--drive-use-trash={trash}', '--max-delete', str(len(selected)), '--tpslimit', '5'], 1200)
+
+
+def clean_materialized_project(queue, project, checkpoint):
+    """Reclaim raw media once every part is verified on Drive and the plan is closed."""
+    key = 'retirement:'+project
+    with closing(sqlite3.connect(queue,timeout=8)) as db:
+        row = db.execute('SELECT value FROM control WHERE name=?',(key,)).fetchone()
+        settings = json.loads(db.execute('SELECT payload FROM task WHERE id=?',(project,)).fetchone()[0])
+        journal = json.loads(row[0]) if row else {}
+        if not journal.get('release_parts') or journal.get('working_media_done'):
+            return 0
+        working = selected_media(db,project,{'colab_download','colab_upscale','tts'} if journal.get('render_cache_removed') else None)
+        metadata = selected_metadata(db,project)
+    slug = re.sub(r'[^a-z0-9]+','-',settings['title'].lower()).strip('-') or hashlib.sha256(project.encode()).hexdigest()[:16]
+    with TemporaryDirectory(prefix='studio-reclaim-working-') as temp:
+        folder = Path(temp)
+        verified = keep_parts(queue,project,slug,folder)
+        if [part['drive_file_id'] for part in verified]!=[part['drive_file_id'] for part in journal['release_parts']]:
+            raise MediaBlocked('The saved part list changed before cleanup.')
+        remove_working_media(folder,[*working,*metadata],True)
+    journal.update(working_media_done=True,project_metadata_removed=True)
+    with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        db.execute('UPDATE control SET value=? WHERE name=?',(json.dumps(journal),key))
+    checkpoint()
+    return len(working)+len(metadata)
 
 
 def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=False, allow_cleanup=True,
@@ -314,24 +446,30 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             journal['render_cache_removed'] = True
             save()
             print(f"Released {len(cache)} rendered clips after verifying the finished parts.",flush=True)
-        final = finalize_video(folder,slug,title,files,journal,save,deadline)
+        cleanup_enabled = allow_cleanup and (spec.get('cleanup_after_upload') is not False or force_cleanup)
+        final = journal.get('verified_release') or finalize_video(folder,slug,title,files,journal,save,deadline,
+                                                                 youtube_only=cleanup_enabled)
         if final is None:
             return
         full_only = spec.get('release_mode') == 'full_only'
-        write_release_index(folder,slug,title,[] if full_only else files,final)
+        if not cleanup_enabled and final.get('drive_file_id'):
+            write_release_index(folder,slug,title,[] if full_only else files,final)
         if not journal.get('final_verified'):
             journal['final_verified'] = True
             save()
-        print(f"Full video verified on Drive {final['storage_slot']} and privately on YouTube.",flush=True)
+        print('Full private YouTube video verified.',flush=True)
         if not allow_cleanup:
             print("Full release verified. Working files are kept for scheduled cleanup.",flush=True)
             return
         if spec.get('cleanup_after_upload') is False and not force_cleanup:
             print("Project cleanup is waiting for the dashboard command.",flush=True)
             return
-        if full_only and not journal.get('internal_parts_removed'):
-            remove_internal_parts(folder,slug,files,final)
-            journal['internal_parts_removed'] = True
+        from cloud_publish import private_video_processed
+
+        if not private_video_processed(final['youtube_id']):
+            raise MediaBlocked('The private full video must be verified again before Drive copies are removed.')
+        if not journal.get('verified_release'):
+            journal['verified_release'] = final
             save()
         if not journal.get('upload_checkpoints_removed'):
             remove_upload_checkpoints(queue,project,folder,files,final)
@@ -356,27 +494,42 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             archive_plan=journal.get("legacy")
             if not archive_plan:
                 pointers,manifests=load_manifests(source)
-                prefix=f"manga/{ids.pop()}/"
+                legacy_id = ids.pop()
+                prefix=f"manga/{legacy_id}/"
+                def belongs_to_project(path):
+                    return path.startswith(prefix) or re.fullmatch(rf'diagnostics/colab-{legacy_id}-[a-z-]+\.(?:json|log)',path)
                 with closing(sqlite3.connect(queue,timeout=8)) as db:
                     protected={digest for row in db.execute("""SELECT payload,result FROM task WHERE NOT EXISTS(
                         SELECT 1 FROM project_task p WHERE p.project=? AND p.task_id=task.id) OR EXISTS(
                         SELECT 1 FROM project_task p WHERE p.project<>? AND p.task_id=task.id)""",(project,project))
                         for raw in row if raw for digest in re.findall(r"[a-f0-9]{64}",raw)}
                 protected.update(row["sha256"] for manifest in manifests.values() for row in manifest["files"]
-                                 if not row["path"].startswith(prefix))
+                                 if not belongs_to_project(row['path']))
                 targets={row["sha256"] for manifest in manifests.values() for row in manifest["files"]
-                         if row["path"].startswith(prefix) and row["sha256"] not in protected}
-                compacted={name:{**manifest,"files":[row for row in manifest["files"] if not row["path"].startswith(prefix)]}
+                         if belongs_to_project(row['path']) and row["sha256"] not in protected}
+                compacted={name:{**manifest,"files":[row for row in manifest["files"] if not belongs_to_project(row['path'])]}
                            for name,manifest in manifests.items()}
                 archive_plan={"source_pointers":pointers,"new_pointers":prepare_manifests(source,compacted,folder),
                               "state":"archive_prepared","objects":[{"object":object_path(digest)} for digest in sorted(targets)]}
                 journal["legacy"]=archive_plan
                 save()
             if archive_plan["objects"] and archive_plan.get("state")!="trashed":
-                trash_prepared(source,archive_plan,folder,save,timeout=5400)
+                trash_prepared(source,archive_plan,folder,save,timeout=5400,purge=purge_working)
             journal["legacy_done"]=True
             save()
-            print(f"Moved {len(archive_plan['objects'])} legacy working objects to Trash.",flush=True)
+            print(f"Cleaned {len(archive_plan['objects'])} legacy working objects.",flush=True)
+        if not journal.get('drive_exports_removed'):
+            remove_release_exports(folder,slug,files,final)
+            journal['drive_exports_removed'] = True
+            save()
+            print('Drive video copies removed after the full private YouTube upload was verified.',flush=True)
+        if not journal.get('project_metadata_removed'):
+            with closing(sqlite3.connect(queue,timeout=8)) as db:
+                metadata = selected_metadata(db,project)
+            remove_working_media(folder,metadata,purge_working)
+            journal['project_metadata_removed'] = True
+            save()
     count=delete_records(queue,project)
     checkpoint()
     print(f"Removed {count} project records and their associated dashboard logs.",flush=True)
+    return True

@@ -33,6 +33,10 @@ on:
         description: Finish verified releases and clean their storage without starting new production
         type: boolean
         default: false
+      cleanup_only:
+        description: Clean unreferenced Studio files without starting production or compilation
+        type: boolean
+        default: false
       verification_run:
         description: End the verification run after 8 minutes of production
         type: boolean
@@ -127,9 +131,10 @@ jobs:
           STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
           STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
-          STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit) && '1' || '0' }}
-          STUDIO_AUTO_TRASH: ${{ (github.event_name == 'schedule' || inputs.finalize_only) && '1' || '0' }}
-          STUDIO_FINALIZE_ONLY: ${{ inputs.finalize_only && '1' || '0' }}
+          STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit || inputs.cleanup_only) && '1' || '0' }}
+          STUDIO_AUTO_TRASH: ${{ (github.event_name == 'schedule' || inputs.finalize_only || inputs.cleanup_only) && '1' || '0' }}
+          STUDIO_FINALIZE_ONLY: ${{ (inputs.finalize_only || inputs.cleanup_only) && '1' || '0' }}
+          STUDIO_SKIP_FINALIZATION: ${{ inputs.cleanup_only && '1' || '0' }}
           STUDIO_LEGACY_RETENTION_UNREAD: ${{ vars.STUDIO_LEGACY_RETENTION_UNREAD }}
           STUDIO_TRIAL_DATABASE_URL: ${{ inputs.supabase_trial && secrets.STUDIO_TRIAL_DATABASE_URL || '' }}
           STUDIO_SUPABASE_TRIAL: ${{ inputs.supabase_trial && '1' || '0' }}

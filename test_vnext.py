@@ -84,6 +84,27 @@ class StoreTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM task").fetchone()[0], 1)
 
+    def test_drive_video_removal_checks_its_identity_and_can_resume(self):
+        from unittest.mock import patch
+        from cloud_media import MediaBlocked
+        from project_retirement import remove_release_exports
+
+        part = {'part':1,'drive_slot':3,'object':'finished/book/Part 01.mp4','drive_file_id':'part-id','bytes':100}
+        final = {'storage_slot':2,'object':'finished/book/Full Manga.mp4','drive_file_id':'full-id','bytes':200}
+        current = {'Part 01.mp4':{'ID':'part-id','Size':100},'Full Manga.mp4':{'ID':'unrelated','Size':200}}
+        with (patch('project_retirement.Archive') as build,
+              patch('project_retirement.export_stat',side_effect=lambda _drive,path:current.get(path.rsplit('/',1)[-1]))):
+            drive = build.return_value
+            drive.destination = 'gdrive:manga-studio-vnext'
+            with self.assertRaises(MediaBlocked):
+                remove_release_exports(self.root,'book',[part],final)
+            drive.call.assert_not_called()
+            current.pop('Part 01.mp4')
+            current['Full Manga.mp4'] = {'ID':'full-id','Size':200}
+            remove_release_exports(self.root,'book',[part],final)
+            self.assertEqual(drive.call.call_count,1)
+            self.assertIn('Full Manga.mp4',drive.call.call_args.args[1][1])
+
     def test_disabling_upscale_keeps_frozen_dependencies_and_restores_waiting_work(self):
         from hosted_resources import apply_upscale_mode
 

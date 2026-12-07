@@ -33,7 +33,7 @@ OBJECT = "manga-studio-vnext/hosted-production/queue.sqlite.aes"
 PORT = 8767
 URL = f"http://127.0.0.1:{PORT}"
 SCHEMA = ROOT / "cloud/schema.sql"
-OPERATOR_COMMANDS = {"pause", "stage", "project", "project-editorial", "project-settings", "project-upscale", "cleanup-project", "retire-project", "task-control", "retry-media", "queue"}
+OPERATOR_COMMANDS = {"pause", "stage", "project", "project-editorial", "project-settings", "project-upscale", "cleanup-project", "retire-project", "retire-archive", "task-control", "retry-media", "queue"}
 
 
 def apply_queue_command(raw, cloud, password, queue, save_state=None):
@@ -96,6 +96,13 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
             raise ValueError("A verified checkpoint and confirmation to preserve final videos are required.")
         retire(queue,payload["id"],save_state,purge_working=True,
                force_cleanup=payload.get("force_cleanup") is True, deadline=time.time()+5*60*60)
+        return
+    if action == 'retire-archive':
+        from project_retirement import retire_archived_release
+
+        if save_state is None:
+            raise ValueError('A verified checkpoint is required before clearing Drive copies.')
+        retire_archived_release(queue,payload['slug'],save_state,time.time()+5*60*60)
         return
     if action == "queue":
         spec = {**payload["payload"], "colab_slot": 0, "drive_slot": 0,
@@ -405,7 +412,7 @@ def hosted(minutes):
         os.environ.update(env)
         from cloud_runner import cloud
         from cloud_production import prepare_editorial_defaults, queue_private_exports, reconcile, recover_known_holds, upgrade_unstarted_upscaling
-        from project_retirement import next_finished_project, retire, save_release_plans
+        from project_retirement import clean_materialized_project, next_finished_project, retire, retire_archived_release, save_release_plans
         stop_at=time.time()+minutes*60
         finish_video_at=stop_at+(30*60 if minutes>=20 else 0)-45
         renders = RENDER_KINDS
@@ -617,14 +624,26 @@ def hosted(minutes):
                                 raise
                             print("Release checkpoint pending. Retrying Drive verification.",flush=True)
 
-                if end_reason and minutes>=20 and auto_publish:
+                if end_reason and minutes>=20 and auto_publish and os.environ.get('STUDIO_SKIP_FINALIZATION')!='1':
                     try:
                         allow_cleanup = os.environ.get("STUDIO_AUTO_TRASH")=="1"
-                        project = next_finished_project(queue, require_upload=True, finalization_only=not allow_cleanup)
-                        if project:
+                        while time.time()<finalization_deadline:
+                            project = next_finished_project(queue, require_upload=True, finalization_only=not allow_cleanup)
+                            if not project:
+                                break
                             print("Finalizing a verified full video.", flush=True)
-                            retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline,
-                                   allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
+                            completed = retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline,
+                                               allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
+                            if not completed:
+                                break
+                        if allow_cleanup and time.time()<finalization_deadline:
+                            with closing(sqlite3.connect(queue,timeout=8)) as db:
+                                archived = [name.removeprefix('archived-release:') for name, in db.execute(
+                                    "SELECT name FROM control WHERE name LIKE 'archived-release:%' ORDER BY name")]
+                            for slug in archived:
+                                if time.time()>=finalization_deadline:
+                                    break
+                                retire_archived_release(queue,slug,save_cleanup,finalization_deadline)
                     except (MediaBlocked, TimeoutError):
                         print("Full release deferred. Verified parts and progress were kept.", flush=True)
                     except Exception as error:
@@ -634,6 +653,15 @@ def hosted(minutes):
 
                     try:
                         apply_cleanup = os.environ.get("STUDIO_AUTO_TRASH")=="1"
+                        if os.environ.get('STUDIO_SKIP_FINALIZATION')=='1':
+                            project = next_finished_project(queue,require_upload=True)
+                            if project:
+                                try:
+                                    removed = clean_materialized_project(queue,project,save_cleanup)
+                                    if removed:
+                                        print(f'Removed {removed} working and cache files from verified finished parts.',flush=True)
+                                except (MediaBlocked,CheckpointUnavailable):
+                                    print('Project working-file cleanup deferred. Verified finished parts were kept.',flush=True)
                         record_storage(queue, save_cleanup if apply_cleanup else None)
                     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
                         print(f"Storage check could not finish ({type(error).__name__}); keeping the production checkpoint.", flush=True)
