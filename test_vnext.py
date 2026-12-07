@@ -395,6 +395,29 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(state, "deferred")
             self.assertIn("video metadata", result["reason"])
 
+    def test_colab_discover_commits_when_drive_read_times_out(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        from unittest.mock import Mock, patch
+        from cloud_colab import process
+
+        task = {"id":"catalog","kind":"colab_discover","lease":"lease",
+                "payload":json.dumps({"drive_slot":2,"colab_slot":2})}
+        receipt = {"task":"catalog","chapters":[{"name":"1","url":"https://weebcentral.com/chapters/abc"}]}
+        (self.root/"legacy").mkdir()
+        for name in ("cloud_media.py", "asset_ledger.py", "legacy/series_inventory.py"):
+            (self.root/name).touch()
+        profiles = {"COLAB_ADC_JSON_2":"{}", "MANGA_RCLONE_CONFIG":"source config",
+                    "MANGA_RCLONE_CONFIG_2":"destination config", "MANGA_DRIVE_REMOTE_2":"drive:"}
+        def command(args, **kwargs):
+            if args[0] == "rclone":
+                raise TimeoutExpired(args, kwargs["timeout"])
+            output = "STUDIO_TASK_RECEIPT " + json.dumps(receipt) if "exec" in args else ""
+            return CompletedProcess(args,0,output.encode(),b"")
+        with (patch.dict("os.environ",profiles), patch("cloud_colab.__file__", str(self.root/"cloud_colab.py")),
+              patch("cloud_colab.subprocess.run",side_effect=command) as run):
+            self.assertEqual(process(task,Mock()),("done",receipt,0))
+            self.assertEqual(sum(call.args[0][0]=="rclone" for call in run.call_args_list),1)
+
     def test_t4_encoder_preserves_frame_format_and_requires_quality(self):
         from cloud_render import nvenc_command, retains_quality, sample_frames
 

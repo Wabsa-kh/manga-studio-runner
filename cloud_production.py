@@ -45,6 +45,9 @@ def upgrade_unstarted_upscaling(queue):
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        shorter_wait = db.execute("""UPDATE task SET due=updated+180
+          WHERE state='queued' AND kind IN ('colab_discover','colab_download') AND due>updated+180
+          AND json_extract(result,'$.reason')='Drive receipt lookup timed out.'""").rowcount
         rows = db.execute("""SELECT id FROM task WHERE state='review' AND (
           (kind IN ('assemble_written','assemble_legacy','render_written','render_legacy','tts') AND
            (json_extract(result,'$.reason') LIKE '%insufficient room including the 1 GiB reserve%'
@@ -80,7 +83,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)
+    return len(rows)+len(recovered)+shorter_wait
 
 
 def prepare_editorial_defaults(queue):

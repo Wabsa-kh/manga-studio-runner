@@ -68,17 +68,7 @@ def process(task,cloud,render_slot=0):
             for name,value in secure.items():
                 file=work/name
                 file.write_text(value,encoding="utf-8");file.chmod(0o600)
-            def receipt():
-                try:
-                    result=subprocess.run(["rclone","--config",str(work/"target.conf"),"cat",receipt_path,
-                        "--retries","1","--contimeout","10s","--timeout","30s"],capture_output=True,timeout=90)
-                except subprocess.TimeoutExpired as exc:
-                    raise ColabIssue("Drive receipt lookup timed out.",True) from exc
-                if result.returncode:
-                    detail=result.stderr.decode(errors="replace").lower()
-                    if "not found" in detail:return None
-                    raise ColabIssue("Drive receipt lookup failed on the assigned destination.",True)
-                document=json.loads(result.stdout)
+            def verify_receipt(document):
                 if document.get("task")!=task["id"]:
                     raise ColabIssue("Unexpected Colab receipt for this task.")
                 if rendering:
@@ -101,7 +91,27 @@ def process(task,cloud,render_slot=0):
                 if stage=="colab_upscale" and document.get("upscale_model")!=body.get("upscale_model"):
                     raise ColabIssue("Upscale receipt belongs to a different model.")
                 return document
-            previous=receipt()
+
+            def receipt():
+                try:
+                    result=subprocess.run(["rclone","--config",str(work/"target.conf"),"cat",receipt_path,
+                        "--retries","1","--low-level-retries","2","--contimeout","10s","--timeout","25s"],
+                        capture_output=True,timeout=45)
+                except subprocess.TimeoutExpired as exc:
+                    raise ColabIssue("Drive receipt lookup timed out.",True) from exc
+                if result.returncode:
+                    detail=result.stderr.decode(errors="replace").lower()
+                    if "not found" in detail:return None
+                    raise ColabIssue("Drive receipt lookup failed on the assigned destination.",True)
+                return verify_receipt(json.loads(result.stdout))
+
+            try:
+                previous=receipt()
+            except ColabIssue as exc:
+                if stage not in {"colab_discover","colab_download"} or not exc.retryable:
+                    raise
+                # Immutable path and checksums protect retries of the inexpensive source stages.
+                previous=None
             if previous:return "done",previous,0
             with zipfile.ZipFile(work/"pipeline.zip","w",zipfile.ZIP_DEFLATED) as bundle:
                 for module in (legacy/"manga_bot").glob("*.py"):bundle.write(module,"manga_bot/"+module.name)
@@ -143,6 +153,7 @@ def process(task,cloud,render_slot=0):
             started=False
             review=None
             storage_hold=False
+            emitted_receipt=None
             interrupted=False
             startup=time.monotonic()
             startup_seconds=None
@@ -177,6 +188,8 @@ def process(task,cloud,render_slot=0):
                 pulse(40)
                 stdout=command(["exec","-s",session,"-f",str(root/"colab_task_payload.py"),"--timeout","0"],3900 if rendering else 1800)
                 storage_hold=any(line.startswith("STUDIO_STORAGE_HOLD") for line in stdout.splitlines())
+                emitted_receipt=next((line.removeprefix("STUDIO_TASK_RECEIPT ") for line in reversed(stdout.splitlines())
+                                      if line.startswith("STUDIO_TASK_RECEIPT ")),None)
                 if rendering:
                     review=next((line.split("STUDIO_RENDER_HOLD ",1)[1] for line in stdout.splitlines()
                                  if line.startswith("STUDIO_RENDER_HOLD ")),None)
@@ -196,7 +209,7 @@ def process(task,cloud,render_slot=0):
             if problem and not started and stage=="colab_upscale":
                 return "deferred",{"reason":str(problem),"gpu_cooldown":problem.gpu_cooldown,
                                    "rotate_colab":len(profiles)>1},60
-            artifact=receipt()
+            artifact=verify_receipt(json.loads(emitted_receipt)) if emitted_receipt else receipt()
             if artifact:
                 if stage=='colab_upscale' and startup_seconds is not None:
                     artifact.setdefault('timings_seconds',{})['runtime_start']=startup_seconds

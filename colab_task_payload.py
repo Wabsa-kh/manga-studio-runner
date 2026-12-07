@@ -66,6 +66,7 @@ archive=Archive(output,slot)
 def publish_receipt(receipt):
  target=archive.destination+"/receipts/"+job["receipt"]+".json"
  archive.call(archive.target,["copyto",str(receipt),target,"--immutable","--checksum"],180)
+ print("STUDIO_TASK_RECEIPT "+receipt.read_text(encoding="utf-8"),flush=True)
 
 if rendering:
  from cloud_media import chapter
