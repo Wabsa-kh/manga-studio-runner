@@ -117,7 +117,7 @@ jobs:
           MANGA_DRIVE_REMOTE_8: ${{ vars.MANGA_DRIVE_REMOTE_8 }}
           COLAB_ADC_JSON_8: ${{ secrets.COLAB_ADC_JSON_8 }}
           PYTHONPATH: ${{ github.workspace }}/legacy
-          STUDIO_WINDOW: ${{ inputs.verification_run && '8' || (inputs.production_minutes || '40') }}
+          STUDIO_WINDOW: ${{ inputs.verification_run && '8' || (inputs.production_minutes || '180') }}
           STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
           STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
@@ -132,7 +132,7 @@ jobs:
         if: steps.studio.outputs.continue == 'true' && !inputs.verification_run
         env:
           GH_TOKEN: ${{ github.token }}
-          STUDIO_WINDOW: ${{ inputs.production_minutes || '40' }}
+          STUDIO_WINDOW: ${{ inputs.production_minutes || '180' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
           STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
         run: |

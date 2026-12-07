@@ -556,14 +556,16 @@ def hosted(minutes):
                         continue
                     profile=int(group.rsplit("-",1)[-1]) if group.startswith("colab-") else 0
                     eligible=any(row["kind"] in kinds and (not profile or row.get("profile")==profile) for row in ready)
-                    if group.startswith("render-") and (not renders_ready or assembly_ready):
+                    assembling = children.get("assembly") and children["assembly"].poll() is None
+                    if group.startswith("render-") and (not renders_ready or
+                            (not colab_render and (assembly_ready or assembling))):
                         continue
+                    # Remote renders do not use the GitHub CPU that assembles the parts.
+                    assembly_conflicts = ("publishing",) if colab_render else ("render-1", "render-2", "publishing")
                     if group == "assembly" and (publish_ready or any(children.get(name) and children[name].poll() is None
-                                                   for name in ("render-1", "render-2", "publishing"))):
+                                                   for name in assembly_conflicts)):
                         continue
-                    if group == "publishing" and children.get("assembly") and children["assembly"].poll() is None:
-                        continue
-                    if group.startswith("render-") and children.get("assembly") and children["assembly"].poll() is None:
+                    if group == "publishing" and assembling:
                         continue
                     media = group in media_groups
                     runtime_slot=profile

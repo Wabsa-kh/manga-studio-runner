@@ -20,7 +20,7 @@ For accounts already authorized on another computer, use **Usage → Production 
 
 ### Automatic placement
 
-**Add manga** asks for its WeebCentral link and the minimum and maximum video lengths. The runner selects the reachable Drive with the most free space and splits chapter downloads across registered Colab slots. If a download account fails to start, the chapter can try another assigned account. Its Drive stays fixed so the saved pages and receipts retain their addresses. New titles wait for verified upscales before rendering. The planner fits measured render durations into the selected range and can save a shorter final part.
+**Add manga** asks for its WeebCentral link and the minimum and maximum video lengths. The runner selects the reachable Drive with the most free space and splits chapter downloads across registered Colab slots. If a download account fails to start, the chapter can try another assigned account. Its Drive stays fixed so the saved pages and receipts retain their addresses. Each project can use verified upscales or render from its original pages. The planner fits measured render durations into the selected range and can save a shorter final part. Scheduled runs accept new work for up to three hours. Colab can render clips while the GitHub runner assembles or uploads completed parts.
 
 ## Storage cleanup
 
