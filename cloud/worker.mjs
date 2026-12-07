@@ -694,8 +694,10 @@ async function handle(req,env,ctx) {
   if(row){
    await event(db,row.id,"claimed",{worker:d.worker});
    if(["assemble_legacy","write_unit","render_written","assemble_written","publish_private"].includes(row.kind)){
-    const inputs=await db.prepare("SELECT p.id,p.result FROM dependency d JOIN task p ON p.id=d.prerequisite WHERE d.task_id=?").bind(row.id).all();
+    const fields=row.kind==="publish_private"?"p.id,p.result,p.payload":"p.id,p.result";
+    const inputs=await db.prepare(`SELECT ${fields} FROM dependency d JOIN task p ON p.id=d.prerequisite WHERE d.task_id=?`).bind(row.id).all();
     row.inputs=inputs.results.map(p=>({id:p.id,...JSON.parse(p.result)}));
+    if(row.kind==="publish_private"&&inputs.results.length) row.release=JSON.parse(inputs.results[0].payload);
    }
   }
   return json({task:row});

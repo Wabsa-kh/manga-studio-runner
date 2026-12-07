@@ -14,6 +14,7 @@ import requests
 
 from cloud_media import Archive, MediaBlocked
 from manga_bot.publishing import response_ok, session, upload
+from youtube_metadata import MetadataSession, chapters_in_scope, upload_snippet
 
 
 def main():
@@ -52,16 +53,18 @@ def publish_from_checkpoint():
         raise ValueError("Every selected export must be completed.")
     for export_id,(raw,receipt) in zip(ids,results):
         spec,part=json.loads(raw),json.loads(receipt)
-        suffix=f" | Part {int(spec['part'].split('-')[-1])}"
+        suffix=f" | Manga Recap Part {int(spec['part'].split('-')[-1])}"
         title=(spec.get("title") or "Manga recap")[:100-len(suffix)].rstrip()+suffix
         if len(ids)==1 and os.environ.get("STUDIO_VIDEO_TITLE"):
             title=os.environ["STUDIO_VIDEO_TITLE"][:100]
         with tracking(export_id):
-            publish_verified(part,spec["drive_slot"],title)
+            publish_verified(part,spec["drive_slot"],title,series=spec.get("title"),
+                             chapters=chapters_in_scope(spec.get("scope")))
         print("Private YouTube upload confirmed.",flush=True)
 
 
-def publish_verified(part, drive_slot, title, deadline=float("inf"), *, local_media=None):
+def publish_verified(part, drive_slot, title, deadline=float("inf"), *, local_media=None,
+                     series=None, chapters=(), markers=()):
     digest = part["sha256"]
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("The export lacks a verified checksum.")
@@ -105,11 +108,13 @@ def publish_verified(part, drive_slot, title, deadline=float("inf"), *, local_me
             if timeout <= 0:
                 raise TimeoutError("The worker ran out of time before downloading the saved upload.")
             archive.get_output("parts", part, local, ".mp4", timeout=timeout)
-        video = {"path": str(local), "sha256": digest, "title": title,
-                 "description": title + " in source order.", "privacy": "private"}
+        snippet = upload_snippet(title, part, series=series, chapters=chapters, markers=markers)
+        video = {"path": str(local), "sha256": digest, "title": snippet["title"],
+                 "description": snippet["description"], "privacy": "private"}
         print("Uploading privately to the verified channel.", flush=True)
         with session() as client:
-            result = upload(video, receipt, os.environ["YOUTUBE_CHANNEL_ID"], checkpoint, client, deadline=deadline)
+            result = upload(video, receipt, os.environ["YOUTUBE_CHANNEL_ID"], checkpoint,
+                            MetadataSession(client, snippet), deadline=deadline)
         return result["video_id"]
 
 

@@ -70,6 +70,10 @@ Each GitHub or Colab production task records its intended Drive file paths befor
 
 After YouTube confirms the full private video and automatic cleanup is enabled, the finalization job checks the inventory on every configured output Drive. It permanently removes the project's files, verifies the selected paths are gone, then removes the inventory records and project history. Files referenced by another project stay available. After the last project retires, the job removes the remaining Studio workspace folders and verifies that they are gone. Counts and cleanup retry messages appear in the production run log.
 
+### What new YouTube uploads include
+
+Studio sets the category to Entertainment and adds a description, relevant hashtags, and separate search tags. The description uses the verified source chapter range when available. Full compilations with at least three verified sections include timestamps where each former part begins. The uploader sends these details when starting a new private upload. Resuming an existing upload uses its original session and metadata.
+
 For private access from another device, sign in to Tailscale on this PC and that device with your own account. Run **Enable Private Panel.cmd** and use the HTTPS address it prints. Sign in with the same Tailscale identity on both devices and keep the existing Studio operator login. The shortcut configures Tailscale Serve on port 8443 and checks that public Funnel is disabled for that port. The control server continues listening only on localhost.
 
 ## Hosted production

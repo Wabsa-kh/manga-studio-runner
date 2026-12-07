@@ -26,6 +26,37 @@ class StoreTests(unittest.TestCase):
             claims = list(pool.map(lambda i: self.store.claim(str(i), ["download"]), range(2)))
         self.assertEqual(sum(c is not None for c in claims), 1)
 
+    def test_private_upload_metadata_uses_the_verified_manga_scope(self):
+        from unittest.mock import Mock
+        from youtube_metadata import MetadataSession, chapters_in_scope, upload_snippet
+
+        chapters = chapters_in_scope({"units": [{"chapters": ["1", "2"]}, {"chapters": ["2", "3.5"]}]})
+        snippet = upload_snippet("River Saga | Manga Recap Part 2", {"part": "part-002"}, chapters=chapters)
+        self.assertIn("Chapters 1–3.5", snippet["description"])
+        self.assertIn("#RiverSaga", snippet["description"])
+        self.assertIn("River Saga manga recap", snippet["tags"])
+        self.assertEqual(snippet["categoryId"], "24")
+        client = Mock()
+        status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
+        url = "https://www.googleapis.com/upload/youtube/v3/videos"
+        MetadataSession(client, snippet).post(url, json={"snippet": {}, "status": status}, timeout=90)
+        client.post.assert_called_once_with(url, json={"snippet": snippet, "status": status}, timeout=90)
+
+    def test_full_upload_metadata_preserves_timestamps_and_api_limits(self):
+        from youtube_metadata import search_tags, upload_snippet
+
+        title = "長" * 150 + " | Full Manga Recap"
+        snippet = upload_snippet(title, {"full_compilation": True},
+                                 markers=[(0, "Part 1"), (540, "Part 2"), (3900, "Part 3")])
+        self.assertTrue(snippet["title"].endswith(" | Full Manga Recap"))
+        self.assertLessEqual(len(snippet["title"]), 100)
+        self.assertIn("00:00 Part 1\n09:00 Part 2\n1:05:00 Part 3", snippet["description"])
+        self.assertIn("#FullMangaRecap", snippet["description"])
+        self.assertNotIn("09:00", upload_snippet(title, {}, markers=[(0, "Part 1"), (540, "Part 2")])["description"])
+        tags = search_tags(["Manga recap", "manga recap", *(f"{i} " + "x" * 90 for i in range(8))])
+        self.assertEqual(tags.count("Manga recap"), 1)
+        self.assertLessEqual(sum(len(tag) + (2 if " " in tag else 0) for tag in tags) + len(tags) - 1, 500)
+
     def test_failed_batch_upload_leaves_a_recoverable_file_inventory(self):
         from unittest.mock import patch
         from asset_ledger import fingerprint, inventory, tracking
@@ -505,7 +536,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(queue_private_exports(path),0)
         with closing(sqlite3.connect(path)) as db:
             raw=db.execute("SELECT payload FROM task WHERE kind='publish_private'").fetchone()[0]
-            self.assertEqual(json.loads(raw),{"drive_slot":3,"title":"Story | Part 3"})
+        self.assertEqual(json.loads(raw),{"drive_slot":3,"title":"Story | Manga Recap Part 3"})
 
     def test_part_messages_keep_the_previous_cut_and_omit_next_part_on_final(self):
         from editorial import DEFAULT_EDITORIAL, part_messages, recap_tail

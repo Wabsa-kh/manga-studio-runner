@@ -13,6 +13,7 @@ from cloud_media import Archive, MediaBlocked, MediaNotFound, checksum
 from asset_ledger import exclusive_tasks, inventory, retirement_plan, tracking
 from drive_retention import Drive, load_manifests, object_path, prepare_manifests, trash_prepared
 from project_retention import selected_media, selected_metadata
+from youtube_metadata import chapters_in_scope, coverage
 
 
 def save_release_plans(queue, plans):
@@ -113,7 +114,8 @@ def keep_parts(queue, project, slug, folder):
         files.append({"part":number,"drive_slot":drive.dest,"object":name,"sha256":digest,
                       "bytes":record["bytes"],"drive_file_id":stat["ID"],"youtube_id":uploads.get(digest),
                       "width":record["width"],"height":record["height"],"duration":record["duration"],"fps":record["fps"],
-                      "timeline":record.get("timeline"),"editorial":spec.get("editorial_text")})
+                      "timeline":record.get("timeline"),"editorial":spec.get("editorial_text"),
+                      "chapters":chapters_in_scope(spec.get("scope"))})
         print(f"Verified Part {number:02} on Drive {drive.dest}.",flush=True)
     if not files:
         raise ValueError("No finished videos could be verified.")
@@ -193,8 +195,22 @@ def finalize_video(folder, slug, title, files, journal, save, deadline, *, youtu
             save()
 
     if not journal.get("youtube_id"):
+        chapters = list(dict.fromkeys(chapter for part in files for chapter in part.get("chapters", [])))
+        markers = []
+        seconds = 0
+        for part, interval in zip(files, intervals):
+            length = (interval[1]-interval[0])/interval[2] if interval else part["duration"]
+            if length < 10:
+                markers = []
+                break
+            chapter_range = coverage(part.get("chapters", []))
+            label = f"Part {part['part']}"
+            if chapter_range:
+                label += f" · {chapter_range}"
+            markers.append((int(seconds), label))
+            seconds += length
         journal['youtube_id'] = publish_verified(receipt, receipt['storage_slot'],
-            f"{title} | Full Manga Recap"[:100], deadline, local_media=local)
+            f"{title} | Full Manga Recap", deadline, local_media=local, series=title, chapters=chapters, markers=markers)
         save()
     youtube_id = journal['youtube_id']
     if not private_video_processed(youtube_id):

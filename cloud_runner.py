@@ -505,9 +505,12 @@ def main():
                 from cloud_publish import publish_verified
                 from cloud_media import MediaBlocked
                 from manga_bot.core import Attention, Pending
+                from youtube_metadata import chapters_in_scope
                 body=json.loads(task["payload"])
+                release=task.get("release",{})
                 try:
                     video=publish_verified(task["inputs"][0],body["drive_slot"],body["title"],
+                                           series=release.get("title"),chapters=chapters_in_scope(release.get("scope")),
                                            deadline=float(os.environ.get("STUDIO_MEDIA_DEADLINE","inf")))
                     outcome,result,delay="done",{"youtube_id":video,"privacy":"private"},0
                 except Pending as error:

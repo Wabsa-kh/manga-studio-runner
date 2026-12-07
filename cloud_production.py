@@ -111,7 +111,7 @@ def queue_private_exports(queue):
                     or not re.fullmatch(r"part-[0-9]{3,}",label) or not file.get("drive_file_id")):
                 continue
             number = int(label.split("-")[-1])
-            suffix = f" | Part {number}"
+            suffix = f" | Manga Recap Part {number}"
             title = (part.get('title') or 'Manga recap')[:100-len(suffix)].rstrip()+suffix
             task = "publish:"+digest
             cursor = db.execute("""INSERT OR IGNORE INTO task(id,kind,payload,priority,state,due,updated)
