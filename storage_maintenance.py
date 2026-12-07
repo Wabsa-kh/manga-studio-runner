@@ -19,7 +19,8 @@ WORK_FILE = re.compile(
     r"(?:objects/[a-f0-9]{2}/[a-f0-9]{62}|renders/[a-f0-9]{2}/[a-f0-9]{64}\.mp4|"
     r"speech/[a-f0-9]{2}/[a-f0-9]{64}\.wav|alignment/[a-f0-9]{2}/[a-f0-9]{64}\.json|"
     r"(?:receipts|private-upload-receipts)/[a-f0-9]{64}\.json|"
-    r"desktop-backups/queue-weekday-[0-6]\.sqlite\.aes)"
+    r"desktop-backups/queue-weekday-[0-6]\.sqlite\.aes|"
+    r"maintenance/legacy-manifests/[a-f0-9]{64}\.tar\.xz)"
 )
 ARCHIVE_INDEX = re.compile(r'[a-z0-9-]+/compilation\.json')
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]+')
@@ -102,8 +103,10 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=
     results = []
     seen_ids = set()
     categories = ('objects','renders','speech','receipts','private-upload-receipts')
+    if fully_idle or finalization_only:
+        categories += ('desktop-backups','maintenance')
     if fully_idle:
-        categories += ('alignment','desktop-backups')
+        categories += ('alignment',)
     with TemporaryDirectory(prefix="studio-idle-cleanup-") as temp:
         for slot, settings in sorted(drives.items(), key=lambda item: int(item[0])):
             drive = Drive(settings, 'manga-studio-vnext')
