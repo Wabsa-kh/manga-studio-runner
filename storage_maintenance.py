@@ -26,6 +26,14 @@ ARCHIVE_INDEX = re.compile(r'[a-z0-9-]+/compilation\.json')
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]+')
 
 
+def alignment_still_needed(db):
+    return db.execute("""SELECT 1 FROM task t WHERE kind IN ('render_written','render_legacy') AND state<>'archived'
+        AND ((state<>'done' AND NOT EXISTS(SELECT 1 FROM project_task WHERE task_id=t.id)) OR EXISTS(
+          SELECT 1 FROM project_task p WHERE p.task_id=t.id AND NOT EXISTS(
+            SELECT 1 FROM control WHERE name='retirement:'||p.project
+              AND json_array_length(value,'$.release_parts')>0))) LIMIT 1""").fetchone() is not None
+
+
 def refresh_release_library(drives):
     """Build a single private index, keeping video files on their verified Drives."""
     home = Drive(drives['2'], 'manga-studio-vnext')
@@ -95,6 +103,7 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=
             "SELECT id FROM task WHERE kind IN ('colab_discover','colab_download','colab_upscale','render_written','render_legacy')"))
         unfinished_release = db.execute("""SELECT 1 FROM task WHERE kind IN ('archive_catalog','colab_discover') AND state='done'
           AND NOT EXISTS(SELECT 1 FROM control WHERE name='retirement:'||task.id AND json_extract(value,'$.final_verified')=1) LIMIT 1""").fetchone()
+        alignment_in_use = alignment_still_needed(db)
     if checkpoint:
         checkpoint()
     apply = apply or bool(checkpoint)
@@ -105,7 +114,7 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=
     categories = ('objects','renders','speech','receipts','private-upload-receipts')
     if fully_idle or finalization_only:
         categories += ('desktop-backups','maintenance')
-    if fully_idle:
+    if fully_idle or (finalization_only and not alignment_in_use):
         categories += ('alignment',)
     with TemporaryDirectory(prefix="studio-idle-cleanup-") as temp:
         for slot, settings in sorted(drives.items(), key=lambda item: int(item[0])):
