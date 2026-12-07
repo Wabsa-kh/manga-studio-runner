@@ -62,7 +62,13 @@ The 7th Time Loop continuation is the active title. Sono remains paused until re
 
 Windows checks the controller every five minutes after sign-in. While signed in, the queue works with the desktop locked and browser closed. The controller prevents automatic system sleep while production is pending, the queue is open, and the PC is plugged in. The display can sleep. Only the desktop holds the active queue.
 
-The Drive backup job checks hourly and uploads one encrypted, verified checkpoint per UTC day. Seven weekday slots rotate on Drive 2. Keep `.private/desktop/recovery.key` somewhere private and separate for recovery. Use `desktop_backup.py --restore ENCRYPTED_FILE RECOVERY_KEY NEW_DATABASE` to test a restore without overwriting the live database.
+While a desktop project exists, the Drive backup job can save one encrypted, verified checkpoint per UTC day. Seven weekday slots rotate on Drive 2. Keep `.private/desktop/recovery.key` somewhere private and separate for recovery. Use `desktop_backup.py --restore ENCRYPTED_FILE RECOVERY_KEY NEW_DATABASE` to test a restore without overwriting the live database.
+
+### How hosted production cleans up
+
+Each GitHub or Colab production task records its intended Drive file paths before uploading. The inventory lives under `asset-intents` on the destination Drive, so it survives a disconnected Colab runtime or a failed worker. It covers uploaded pages, upscales, speech, alignment caches, videos, and upload receipts. The production queue and its backups are managed as workspace files.
+
+After YouTube confirms the full private video and automatic cleanup is enabled, the finalization job checks the inventory on every configured output Drive. It permanently removes the project's files, verifies the selected paths are gone, then removes the inventory records and project history. Files referenced by another project stay available. After the last project retires, the job removes the remaining Studio workspace folders and verifies that they are gone. Counts and cleanup retry messages appear in the production run log.
 
 For private access from another device, sign in to Tailscale on this PC and that device with your own account. Run **Enable Private Panel.cmd** and use the HTTPS address it prints. Sign in with the same Tailscale identity on both devices and keep the existing Studio operator login. The shortcut configures Tailscale Serve on port 8443 and checks that public Funnel is disabled for that port. The control server continues listening only on localhost.
 

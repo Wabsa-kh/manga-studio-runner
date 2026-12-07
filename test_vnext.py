@@ -26,6 +26,61 @@ class StoreTests(unittest.TestCase):
             claims = list(pool.map(lambda i: self.store.claim(str(i), ["download"]), range(2)))
         self.assertEqual(sum(c is not None for c in claims), 1)
 
+    def test_failed_batch_upload_leaves_a_recoverable_file_inventory(self):
+        from unittest.mock import patch
+        from asset_ledger import fingerprint, inventory, tracking
+        from cloud_media import Archive, MediaBlocked
+
+        drive = Archive.__new__(Archive)
+        drive.dest = 3
+        drive.target = self.root / "rclone.conf"
+        drive.destination = "gdrive:manga-studio-vnext"
+        source = self.root / "batch"
+        (source / "ab").mkdir(parents=True)
+        page = source / "ab" / "page"
+        page.write_bytes(b"page data")
+        uploaded = {}
+        def transfer(_config, args, _timeout):
+            command = args[0]
+            if command == "copyto":
+                uploaded[args[2].split("/asset-intents/")[1]] = Path(args[1]).read_bytes()
+            elif command == "lsjson":
+                return json.dumps([{"Path": name, "Size": len(data)} for name, data in uploaded.items()])
+            elif args[1] == drive.destination + "/asset-intents":
+                for name, data in uploaded.items():
+                    path = Path(args[2]) / name
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(data)
+            else:
+                self.assertEqual(len(uploaded), 1)
+                raise MediaBlocked("Upload interrupted after the first object.")
+
+        with patch.object(drive, "run", side_effect=transfer):
+            with tracking("task"), self.assertRaises(MediaBlocked):
+                drive.call(drive.target, ["copy", str(source), drive.destination + "/objects"])
+            records = inventory(drive, self.root)
+        self.assertEqual(records[0][:2], (3, fingerprint("task")))
+        self.assertEqual(records[0][3], {"objects/ab/page": 9})
+
+    def test_inventory_cleanup_preserves_shared_files_and_dependency_ancestors(self):
+        from asset_ledger import fingerprint, retirement_plan
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE task(id,payload,result);
+            CREATE TABLE project_task(project,task_id);
+            CREATE TABLE dependency(task_id,prerequisite);
+            INSERT INTO task VALUES ('failed','{}',NULL),('input','{}',NULL),('child','{}',NULL),('live','{}',NULL);
+            INSERT INTO project_task VALUES ('retire','failed'),('retire','input'),('retire','child'),('keep','live');
+            INSERT INTO dependency VALUES ('live','child'),('child','input');""")
+        records = [
+            (2, fingerprint("failed"), "intent-failed", {"parts/orphan.mp4": 8, "objects/ab/shared": 2}),
+            (3, fingerprint("live"), "intent-live", {"objects/ab/shared": 2}),
+            (2, fingerprint("input"), "intent-input", {"speech/ab/ancestor.wav": 4}),
+        ]
+        self.assertEqual(retirement_plan(db, "retire", records),
+                         ([(2, "parts/orphan.mp4", 8)], [(2, "intent-failed", 0)]))
+
     def test_finished_project_checks_every_part_and_configured_upload(self):
         from project_retirement import next_finished_project, save_release_plans
 

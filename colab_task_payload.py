@@ -56,16 +56,25 @@ def configure_drives():
                      f"MANGA_DRIVE_REMOTE_{drive}":settings["remote"]})
  return slot
 
+from asset_ledger import owner
+from cloud_media import Archive, MediaBlocked, StorageHold
+
+owner.set(job["task"])
+slot=configure_drives()
+archive=Archive(output,slot)
+
+def publish_receipt(receipt):
+ target=archive.destination+"/receipts/"+job["receipt"]+".json"
+ archive.call(archive.target,["copyto",str(receipt),target,"--immutable","--checksum"],180)
+
 if rendering:
- from cloud_media import Archive, MediaBlocked, StorageHold, chapter
+ from cloud_media import chapter
  from cloud_written_media import render_written
 
- slot=configure_drives()
  os.environ["STUDIO_RENDER_GPU"]=job.get("accelerator", "")
  def progress(percent):
   print(f"Colab render progress: {percent}%",flush=True)
  try:
-  archive=Archive(output,slot)
   if stage=="render_written":
    result=render_written(archive,{"inputs":job["inputs"]},body,progress)
   else:
@@ -81,8 +90,7 @@ if rendering:
                 "render_runtime":job.get("accelerator", "CPU")})
  receipt=ROOT/"result.json"
  receipt.write_text(json.dumps({"task":job["task"],"render":result}),encoding="utf-8")
- dest=job["dest_remote"]+"manga-studio-vnext/receipts/"+job["receipt"]+".json"
- rclone("dest","copyto",receipt,dest,"--immutable","--checksum")
+ publish_receipt(receipt)
  sys.exit(0)
 
 from PIL import Image
@@ -141,8 +149,7 @@ else:
   if not catalog or len(catalog)>1000:raise RuntimeError("Unsupported chapter catalog")
   receipt=ROOT/"result.json"
   receipt.write_text(json.dumps({"task":job["task"],"chapters":catalog}))
-  dest=job["dest_remote"]+"manga-studio-vnext/receipts/"+job["receipt"]+".json"
-  rclone("dest","copyto",receipt,dest,"--immutable","--checksum")
+  publish_receipt(receipt)
   sys.exit(0)
  items=[item for item in chapters if item["url"].rstrip("/")==body["chapter_url"].rstrip("/")]
  if len(items)!=1:raise RuntimeError("Requested chapter is not in the series")
@@ -154,7 +161,6 @@ else:
  if not files:raise RuntimeError("Downloaded chapter did not verify")
  extra={"chapter_url":body["chapter_url"],"chapter":item["name"]}
 
-dest=job["dest_remote"]+"manga-studio-vnext"
 objects=ROOT/"objects";objects.mkdir(exist_ok=True)
 artifacts=[]
 for file in files:
@@ -167,10 +173,9 @@ for file in files:
  artifacts.append({"name":file.name,"sha256":h,"bytes":file.stat().st_size,"object":f"objects/{h[:2]}/{h[2:]}"})
 if stage=="colab_upscale":
  begin=time.monotonic()
- from cloud_media import Archive, RESERVE, StorageHold
- slot=configure_drives()
+ from cloud_media import RESERVE
  try:
-  target_storage=Archive(ROOT,slot).output_drive(sum(item["bytes"] for item in artifacts)+RESERVE)
+  target_storage=archive.output_drive(sum(item["bytes"] for item in artifacts)+RESERVE)
  except StorageHold:
   print("STUDIO_STORAGE_HOLD",flush=True)
   sys.exit(0)
@@ -183,8 +188,9 @@ if stage=="colab_upscale":
  timings["upload"]=round(time.monotonic()-begin,1)
  extra["timings_seconds"]=timings
 else:
- rclone("dest","copy",objects,dest+"/objects","--immutable","--checksum","--fast-list")
+ archive.call(archive.target,["copy",str(objects),archive.destination+"/objects",
+                              "--immutable","--checksum","--fast-list","--tpslimit","4"],900)
 receipt=ROOT/"result.json"
 receipt.write_text(json.dumps({"task":job["task"],"drive_slot":body["drive_slot"],"artifacts":artifacts,**extra}))
-rclone("dest","copyto",receipt,dest+"/receipts/"+job["receipt"]+".json","--immutable","--checksum")
+publish_receipt(receipt)
 print("Verified VNext task receipt published.",flush=True)

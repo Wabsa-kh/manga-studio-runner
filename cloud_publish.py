@@ -32,6 +32,7 @@ def main():
 
 
 def publish_from_checkpoint():
+    from asset_ledger import tracking
     from hosted_job import DriveQueue
 
     ids = [value.strip() for value in os.environ["STUDIO_EXPORT_ID"].split(",")]
@@ -49,13 +50,14 @@ def publish_from_checkpoint():
               AND kind IN ('assemble_written','assemble_legacy')""",(export_id,)).fetchone() for export_id in ids]
     if any(not result for result in results):
         raise ValueError("Every selected export must be completed.")
-    for raw,receipt in results:
+    for export_id,(raw,receipt) in zip(ids,results):
         spec,part=json.loads(raw),json.loads(receipt)
         suffix=f" | Part {int(spec['part'].split('-')[-1])}"
         title=(spec.get("title") or "Manga recap")[:100-len(suffix)].rstrip()+suffix
         if len(ids)==1 and os.environ.get("STUDIO_VIDEO_TITLE"):
             title=os.environ["STUDIO_VIDEO_TITLE"][:100]
-        publish_verified(part,spec["drive_slot"],title)
+        with tracking(export_id):
+            publish_verified(part,spec["drive_slot"],title)
         print("Private YouTube upload confirmed.",flush=True)
 
 

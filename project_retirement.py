@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from cloud_media import Archive, MediaBlocked, MediaNotFound, checksum
+from asset_ledger import exclusive_tasks, inventory, retirement_plan, tracking
 from drive_retention import Drive, load_manifests, object_path, prepare_manifests, trash_prepared
 from project_retention import selected_media, selected_metadata
 
@@ -346,13 +347,7 @@ def retire_archived_release(queue, slug, checkpoint, deadline):
 def delete_records(queue, project):
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
         db.execute("PRAGMA secure_delete=ON")
-        exclusive = {row[0] for row in db.execute("""SELECT p.task_id FROM project_task p WHERE p.project=?
-           AND NOT EXISTS(SELECT 1 FROM project_task x WHERE x.task_id=p.task_id AND x.project<>?)""",(project,project))}
-        edges=db.execute("SELECT task_id,prerequisite FROM dependency").fetchall()
-        while True:
-            retained={parent for child,parent in edges if child not in exclusive and parent in exclusive}
-            if not retained:break
-            exclusive-=retained
+        exclusive = exclusive_tasks(db, project)
         ids=json.dumps(sorted(exclusive))
         db.execute("DELETE FROM event WHERE task_id IN (SELECT value FROM json_each(?))",(ids,))
         # Quota counters remain valid after deleting identifying project information.
@@ -365,15 +360,44 @@ def delete_records(queue, project):
     return len(exclusive)
 
 
-def remove_working_media(folder, media, purge_working):
+def remove_working_media(folder, media, purge_working, *, verify=False):
     names = folder / 'working-objects.txt'
     for slot in sorted({slot for slot, _, _ in media}):
         drive = Archive(folder, slot)
-        selected = [name for store, name, _ in media if store == slot]
+        selected = sorted({name for store, name, _ in media if store == slot})
         names.write_text(''.join(name + '\n' for name in selected), encoding='ascii')
         trash = 'false' if purge_working else 'true'
         drive.call(drive.target, ['delete', drive.destination, '--files-from-raw', str(names), '--no-traverse',
                    f'--drive-use-trash={trash}', '--max-delete', str(len(selected)), '--tpslimit', '5'], 1200)
+        if verify:
+            files = drive.call(drive.target, ['lsf', drive.destination, '--files-only', '--recursive',
+                               '--files-from-raw', str(names), '--no-traverse', '--tpslimit', '5'], 600)
+            if files.strip():
+                raise MediaBlocked('Some tracked Drive files are still present. Cleanup will retry.')
+
+
+def file_inventory(folder):
+    records = []
+    for slot in range(2, 9):
+        if not (os.environ.get(f'MANGA_RCLONE_CONFIG_{slot}') and os.environ.get(f'MANGA_DRIVE_REMOTE_{slot}')):
+            continue
+        directory = folder / f'file-inventory-{slot}'
+        directory.mkdir(exist_ok=True)
+        records.extend(inventory(Archive(folder, slot), directory))
+    return records
+
+
+def project_file_plan(queue, project, folder, existing=()):
+    """Clean interrupted writes as well as files present in completed task receipts."""
+    records = file_inventory(folder)
+    with closing(sqlite3.connect(queue, timeout=8)) as db:
+        return retirement_plan(db, project, records, existing)
+
+
+def unshared_files(queue, project, folder, selected):
+    planned, _ = project_file_plan(queue, project, folder, selected)
+    keys = {(slot, name) for slot, name, _ in planned}
+    return [row for row in selected if row[:2] in keys]
 
 
 def clean_materialized_project(queue, project, checkpoint):
@@ -393,12 +417,13 @@ def clean_materialized_project(queue, project, checkpoint):
         verified = keep_parts(queue,project,slug,folder)
         if [part['drive_file_id'] for part in verified]!=[part['drive_file_id'] for part in journal['release_parts']]:
             raise MediaBlocked('The saved part list changed before cleanup.')
-        remove_working_media(folder,[*working,*metadata],True)
+        selected = unshared_files(queue, project, folder, [*working, *metadata])
+        remove_working_media(folder, selected, True)
     journal.update(working_media_done=True,project_metadata_removed=True)
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
         db.execute('UPDATE control SET value=? WHERE name=?',(json.dumps(journal),key))
     checkpoint()
-    return len(working)+len(metadata)
+    return len(selected)
 
 
 def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=False, allow_cleanup=True,
@@ -433,7 +458,8 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
 
         files = journal.get('release_parts')
         if not files:
-            files=keep_parts(queue,project,slug,folder)
+            with tracking(project):
+                files=keep_parts(queue,project,slug,folder)
             journal['release_parts'] = files
             save()
         if [part["part"] for part in files]!=list(range(1,len(files)+1)):
@@ -442,18 +468,21 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
                 and (spec.get('cleanup_after_upload') is not False or force_cleanup)):
             with closing(sqlite3.connect(queue,timeout=8)) as db:
                 cache = selected_media(db, project, {'render_written'})
+            cache = unshared_files(queue, project, folder, cache)
             remove_working_media(folder, cache, purge_working=True)
             journal['render_cache_removed'] = True
             save()
             print(f"Released {len(cache)} rendered clips after verifying the finished parts.",flush=True)
         cleanup_enabled = allow_cleanup and (spec.get('cleanup_after_upload') is not False or force_cleanup)
-        final = journal.get('verified_release') or finalize_video(folder,slug,title,files,journal,save,deadline,
-                                                                 youtube_only=cleanup_enabled)
+        with tracking(project):
+            final = journal.get('verified_release') or finalize_video(folder,slug,title,files,journal,save,deadline,
+                                                                     youtube_only=cleanup_enabled)
         if final is None:
             return
         full_only = spec.get('release_mode') == 'full_only'
         if not cleanup_enabled and final.get('drive_file_id'):
-            write_release_index(folder,slug,title,[] if full_only else files,final)
+            with tracking(project):
+                write_release_index(folder,slug,title,[] if full_only else files,final)
         if not journal.get('final_verified'):
             journal['final_verified'] = True
             save()
@@ -475,15 +504,6 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             remove_upload_checkpoints(queue,project,folder,files,final)
             journal['upload_checkpoints_removed'] = True
             save()
-        if not journal.get("working_media_done"):
-            with closing(sqlite3.connect(queue,timeout=8)) as db:
-                kinds = {'colab_download','colab_upscale','tts'} if journal.get('render_cache_removed') else None
-                media=selected_media(db,project,kinds)
-            remove_working_media(folder, media, purge_working)
-            journal["working_media_done"]=True
-            save()
-            action = 'Permanently removed' if purge_working else 'Moved to Trash'
-            print(f"{action}: {len(media)} working media objects.",flush=True)
         ids={c["url"].split(":")[1] for c in catalog.get("chapters",[]) if c["url"].startswith("legacy:")}
         if ids and not journal.get("legacy_done"):
             if len(ids)!=1 or any(not re.fullmatch(r"[a-f0-9]{12}",slug) for slug in ids):
@@ -523,12 +543,12 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
             journal['drive_exports_removed'] = True
             save()
             print('Drive video copies removed after the full private YouTube upload was verified.',flush=True)
-        if not journal.get('project_metadata_removed'):
-            with closing(sqlite3.connect(queue,timeout=8)) as db:
-                metadata = selected_metadata(db,project)
-            remove_working_media(folder,metadata,purge_working)
-            journal['project_metadata_removed'] = True
-            save()
+        with closing(sqlite3.connect(queue,timeout=8)) as db:
+            compatibility = [*selected_media(db, project), *selected_metadata(db, project)]
+        media, manifests = project_file_plan(queue, project, folder, compatibility)
+        remove_working_media(folder, media, purge_working, verify=True)
+        remove_working_media(folder, manifests, purge_working, verify=True)
+        print(f'Verified removal of {len(media)} asset paths and {len(manifests)} inventory records.', flush=True)
     count=delete_records(queue,project)
     checkpoint()
     print(f"Removed {count} project records and their associated dashboard logs.",flush=True)

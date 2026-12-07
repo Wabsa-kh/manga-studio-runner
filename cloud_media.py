@@ -45,6 +45,12 @@ class Archive:
         self.remote=remote
         self.destination=remote+"manga-studio-vnext"
     def call(self,config,args,timeout=600):
+        from asset_ledger import record
+
+        record(self,config,args)
+        return self.run(config,args,timeout)
+
+    def run(self,config,args,timeout=600):
         try:
             result=subprocess.run(["rclone","--config",str(config),*args,"--retries","2",
                                "--contimeout","20s","--timeout","1m"],capture_output=True,timeout=timeout)

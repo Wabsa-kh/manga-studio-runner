@@ -107,15 +107,15 @@ def process(task,cloud,render_slot=0):
                 for module in (legacy/"manga_bot").glob("*.py"):bundle.write(module,"manga_bot/"+module.name)
                 if rendering or stage=="colab_upscale":
                     bundle.write(root/"animevideo_upscale.py","animevideo_upscale.py")
-                if stage=="colab_upscale":
-                    bundle.write(root/"cloud_media.py","cloud_media.py")
+                for name in ("cloud_media.py", "asset_ledger.py"):
+                    bundle.write(root/name,name)
                 if rendering:
                     for module in legacy.glob("*.py"):
                         if not module.name.startswith("test_"):
                             bundle.write(module,module.name)
                     bundle.write(legacy/"manga_bot"/"requirements.txt","requirements.txt")
                     bundle.write(legacy/"narration_style.txt","narration_style.txt")
-                    for name in ("cloud_media.py","cloud_render.py","cloud_written_media.py","cloud_camera.py",
+                    for name in ("cloud_render.py","cloud_written_media.py","cloud_camera.py",
                                  "cloud_camera_cuda.py","render_tasks.py","store.py","editorial.py"):
                         bundle.write(root/name,name)
                 else:

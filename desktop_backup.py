@@ -30,6 +30,13 @@ def decrypt(data, key):
 
 
 def checkpoint():
+    database = PRIVATE / "studio.sqlite"
+    if not database.is_file():
+        return "No desktop project to back up."
+    with closing(sqlite3.connect(database, timeout=10)) as db:
+        if not db.execute("""SELECT 1 FROM task WHERE kind IN ('archive_catalog','colab_discover')
+                          LIMIT 1""").fetchone():
+            return "No desktop project to back up."
     config = json.loads((PRIVATE / "connections.json").read_text(encoding="utf-8-sig"))
     drive = config["drives"]["2"]
     destination = drive["remote"] + "manga-studio-vnext/desktop-backups/"
@@ -43,7 +50,7 @@ def checkpoint():
     with TemporaryDirectory(prefix="studio-backup-", dir=PRIVATE) as folder:
         scratch = Path(folder)
         snapshot = scratch / "queue.sqlite"
-        with closing(sqlite3.connect(PRIVATE / "studio.sqlite", timeout=10)) as active:
+        with closing(sqlite3.connect(database, timeout=10)) as active:
             with closing(sqlite3.connect(snapshot)) as backup:
                 active.backup(backup)
                 if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":

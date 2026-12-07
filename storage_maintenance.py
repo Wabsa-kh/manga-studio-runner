@@ -94,7 +94,7 @@ def idle_workspace_cleanup(queue, drives, checkpoint=None, *, finalization_only=
           OR (?=0 AND kind IN ('archive_catalog','colab_discover') AND state='done' AND NOT EXISTS(
             SELECT 1 FROM control WHERE name='retirement:'||task.id AND json_extract(value,'$.final_verified')=1))
           LIMIT 1""", (int(finalization_only),)).fetchone()
-        if active and not finalization_only:
+        if active:
             return {"state": "production_or_release_active", "drives": []}
         references = {digest for row in db.execute("""SELECT payload,result FROM task UNION ALL
                       SELECT value,NULL FROM control WHERE name LIKE 'retirement:%' OR name LIKE 'archived-release:%'""")
@@ -365,7 +365,7 @@ def purge_idle_workspaces(queue, checkpoint, *, release_finished=False):
             if root_id(drive)!=identifier:
                 raise ValueError('Drive folder identity changed before idle cleanup.')
             drive.run('purge',path,'--drive-use-trash=false',timeout=180)
-            if slot!=2 and root_id(drive) is not None:
+            if root_id(drive) is not None:
                 raise RuntimeError('A Studio workspace folder is still present.')
             seen.add(identifier)
     print('The idle Studio workspaces and queue checkpoint were removed.',flush=True)

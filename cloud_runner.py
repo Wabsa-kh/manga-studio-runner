@@ -484,6 +484,9 @@ def main():
                 try:cloud("/worker/heartbeat",{**lease,"progress":0 if task['kind']=='colab_upscale' else 25})
                 except (OSError, CloudCapacityHold):break
         pulse=threading.Thread(target=heartbeat,daemon=True);pulse.start()
+        from asset_ledger import owner
+
+        asset_owner = owner.set(task["id"])
         try:
             cloud("/worker/heartbeat",{**lease,"progress":10})
             if task["kind"]=="probe":
@@ -534,6 +537,8 @@ def main():
             outcome,result,delay="deferred",{"reason":"A local media or Drive operation timed out. Saved work will be reused."},300
         except Exception as exc:
             outcome,result,delay="review",{"reason":"Worker error: "+type(exc).__name__},0
+        finally:
+            owner.reset(asset_owner)
         try:
             committed=finish_task({**lease,"state":outcome,"result":result,"delay":delay})
             print(task["kind"],outcome if committed else "lease expired",flush=True)
