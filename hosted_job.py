@@ -36,6 +36,11 @@ SCHEMA = ROOT / "cloud/schema.sql"
 OPERATOR_COMMANDS = {"pause", "stage", "project", "project-editorial", "project-settings", "project-upscale", "cleanup-project", "retire-project", "retire-archive", "task-control", "retry-media", "queue"}
 
 
+def initialize_queue(path):
+    with closing(sqlite3.connect(path,timeout=8)) as db:
+        db.executescript(SCHEMA.read_text(encoding='utf-8'))
+
+
 def apply_queue_command(raw, cloud, password, queue, save_state=None):
     command = json.loads(raw)
     action = command.get("action")
@@ -181,7 +186,7 @@ class DriveQueue:
                 continue
             break
         if proc.returncode:
-            if absent_ok and ("not found" in error or "doesn't exist" in error):
+            if absent_ok and any(reason in error for reason in ('file not found','object not found','directory not found',"doesn't exist")):
                 return None
             raise CheckpointUnavailable("Hosted queue Drive transfer could not be verified.")
         return proc.stdout
@@ -397,23 +402,24 @@ def continuation_work(database, available):
 
 def hosted(minutes):
     finalization_deadline = time.time()+5*60*60
-    trial = os.environ.get("STUDIO_SUPABASE_TRIAL") == "1"
-    if trial and not os.environ.get("STUDIO_TRIAL_DATABASE_URL"):
-        raise RuntimeError("Set the STUDIO_TRIAL_DATABASE_URL GitHub secret to run the Supabase trial.")
     key=base64.b64decode(os.environ["STUDIO_HOSTED_BACKUP_KEY"],validate=True)
     with TemporaryDirectory(prefix="hosted-manga-") as temp:
         folder=Path(temp)
         queue=folder/"queue.sqlite"
         encrypted=folder/"queue.aes"
         drive=DriveQueue(folder,os.environ["MANGA_RCLONE_CONFIG_2"],os.environ["MANGA_DRIVE_REMOTE_2"])
-        drive.load(queue,key,encrypted,retry=True)
+        command = os.environ.get('STUDIO_QUEUE_COMMAND')
+        existing = drive.run('lsjson',drive.target,'--stat',absent_ok=True)
+        if existing is None:
+            if command and json.loads(command).get('action')=='queue':
+                initialize_queue(queue)
+            else:
+                print('No production queue exists. Nothing was written to Drive.',flush=True)
+                return
+        else:
+            drive.load(queue,key,encrypted,retry=True)
         if os.environ.get('STUDIO_CHECKPOINT_CHECK') == '1':
             print('Private queue restored and verified without writes.',flush=True)
-            return
-        if trial:
-            from postgres_trial import run_hosted_trial
-
-            run_hosted_trial(queue)
             return
         initial_done=productive_count(queue)
         env={**os.environ,"STUDIO_URL":URL,"STUDIO_LOCAL_DB":str(queue),"STUDIO_LOCAL_PORT":str(PORT),
@@ -461,6 +467,7 @@ def hosted(minutes):
         worker_profiles={}
         last_progress=0
         end_reason=None
+        released_project = False
         finalize_only = os.environ.get("STUDIO_FINALIZE_ONLY")=="1"
         try:
             for _ in range(30):
@@ -643,6 +650,7 @@ def hosted(minutes):
                             print("Finalizing a verified full video.", flush=True)
                             completed = retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline,
                                                allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
+                            released_project = released_project or bool(completed)
                             if not completed:
                                 break
                     except (MediaBlocked, TimeoutError):
@@ -658,7 +666,8 @@ def hosted(minutes):
                                 break
                             try:
                                 print('Finalizing an archived collection.',flush=True)
-                                retire_archived_release(queue,slug,save_cleanup,finalization_deadline)
+                                completed = retire_archived_release(queue,slug,save_cleanup,finalization_deadline)
+                                released_project = released_project or bool(completed)
                             except (MediaBlocked,TimeoutError,CheckpointUnavailable,OSError,ValueError):
                                 print('Archived compilation deferred. Drive video copies were retained.',flush=True)
                 if end_reason and minutes>=20 and os.environ.get("STUDIO_STORAGE_AUDIT")=="1":
@@ -678,12 +687,23 @@ def hosted(minutes):
                         record_storage(queue, save_cleanup if apply_cleanup else None)
                     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
                         print(f"Storage check could not finish ({type(error).__name__}); keeping the production checkpoint.", flush=True)
-                snapshot(queue,encrypted,key)
-                try:
-                    drive.save(encrypted)
-                except CheckpointUnavailable as error:
-                    print(f"Retrying final checkpoint. {error}", flush=True)
-                    drive.save(encrypted)
+                cleared = False
+                if end_reason and minutes>=20 and os.environ.get('STUDIO_AUTO_TRASH')=='1':
+                    from storage_maintenance import purge_idle_workspaces
+
+                    try:
+                        cleared = purge_idle_workspaces(queue,save_cleanup,release_finished=released_project)
+                    except (OSError,ValueError,RuntimeError,KeyError,sqlite3.Error,subprocess.SubprocessError):
+                        print('Idle workspace cleanup will retry from its saved checkpoint.',flush=True)
+                with closing(sqlite3.connect(queue,timeout=8)) as db:
+                    has_intake = db.execute("SELECT 1 FROM task WHERE kind='colab_discover' LIMIT 1").fetchone()
+                if not cleared and (existing is not None or has_intake):
+                    snapshot(queue,encrypted,key)
+                    try:
+                        drive.save(encrypted)
+                    except CheckpointUnavailable as error:
+                        print(f"Retrying final checkpoint. {error}", flush=True)
+                        drive.save(encrypted)
                 report(queue)
             finally:
                 server.terminate()

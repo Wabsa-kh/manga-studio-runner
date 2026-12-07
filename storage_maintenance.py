@@ -319,3 +319,54 @@ def record_storage(queue, checkpoint=None):
     with closing(sqlite3.connect(queue, timeout=8)) as db, db:
         db.execute("INSERT OR REPLACE INTO control(name,value) VALUES('storage_audit',?)", (json.dumps(audit),))
     return audit
+
+
+def purge_idle_workspaces(queue, checkpoint, *, release_finished=False):
+    """Remove the reserved VNext storage roots after their final release and cleanup."""
+    with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        if db.execute("""SELECT 1 FROM task WHERE kind IN ('archive_catalog','colab_discover')
+              OR state NOT IN ('done','archived','omitted') LIMIT 1""").fetchone():
+            return False
+        if db.execute("SELECT 1 FROM control WHERE name LIKE 'archived-release:%' LIMIT 1").fetchone():
+            return False
+        requested = db.execute("SELECT 1 FROM control WHERE name='idle_storage_cleanup'").fetchone()
+        if not (release_finished or requested):
+            return False
+        db.execute("INSERT OR IGNORE INTO control(name,value) VALUES('idle_storage_cleanup','1')")
+    checkpoint()
+
+    def root_id(drive):
+        listing = json.loads(drive.run('lsjson',drive.remote,'--dirs-only','--no-modtime',timeout=60))
+        matches = [item.get('ID') for item in listing if item.get('IsDir') and item.get('Path')=='manga-studio-vnext']
+        if len(matches)>1 or (matches and not matches[0]):
+            raise ValueError('The reserved Studio folder could not be identified uniquely.')
+        return matches[0] if matches else None
+
+    with TemporaryDirectory(prefix='studio-idle-workspaces-') as temp:
+        drives = {}
+        for slot in (1,*configured_slots()[1]):
+            suffix = '' if slot==1 else f'_{slot}'
+            config = os.environ.get('MANGA_RCLONE_CONFIG'+suffix)
+            remote = 'gdrive:' if slot==1 else os.environ.get('MANGA_DRIVE_REMOTE'+suffix)
+            if config and remote and re.fullmatch(r'[A-Za-z0-9_. -]+:',remote):
+                path = Path(temp)/f'drive-{slot}.conf'
+                path.write_text(config,encoding='utf-8')
+                path.chmod(0o600)
+                drives[slot] = Drive({'config':str(path),'remote':remote},'manga-studio-vnext')
+        primary = drives[2]
+        primary_id = root_id(primary)
+        seen = {primary_id}
+        for slot in [*(slot for slot in drives if slot!=2),2]:
+            drive = drives[slot]
+            identifier = root_id(drive)
+            if not identifier or (slot!=2 and identifier in seen):
+                continue
+            path = drive.remote+'manga-studio-vnext'
+            if root_id(drive)!=identifier:
+                raise ValueError('Drive folder identity changed before idle cleanup.')
+            drive.run('purge',path,'--drive-use-trash=false',timeout=180)
+            if slot!=2 and root_id(drive) is not None:
+                raise RuntimeError('A Studio workspace folder is still present.')
+            seen.add(identifier)
+    print('The idle Studio workspaces and queue checkpoint were removed.',flush=True)
+    return True

@@ -31,7 +31,7 @@ Two independent render workers can encode different ready units on the Linux run
 
 GitHub schedules production daily at **1:17 p.m. Pakistan time**, after Gemini's midnight Pacific quota reset. GitHub may deliver the scheduled run later. Scheduled runs accept new work for up to 40 minutes, and manual runs let you choose the window. Active video work can get up to 30 extra minutes. A productive run that reaches its time limit can schedule up to two sequential follow-ups if ready work remains. Everything resumes from the verified private Drive checkpoint, and finished videos are verified by checksum. The full compilation can finish on a normal manual or scheduled run after all parts are verified. Automatic cleanup runs on the schedule.
 
-Use **Finalize only** with **Storage audit** to finish and reclaim space without starting queued manga. The retirement journal records which verified parts, private uploads, and cleanup steps have been saved. Verified completed parts can release their exclusive render cache to make space for the full compilation. With automatic cleanup enabled, the worker verifies that the full video has processed privately on the configured YouTube channel, then permanently removes the project’s Drive working media, part exports, and full export. YouTube copies remain available through the channel. The idle cleanup collects older unreferenced files in known Studio paths. The small encrypted queue checkpoint is required for scheduled production.
+Use **Finalize only** with **Storage audit** to finish and reclaim space without starting queued manga. The retirement journal records which verified parts, private uploads, and cleanup steps have been saved. Verified completed parts can release their exclusive render cache to make space for the full compilation. With automatic cleanup enabled, the worker verifies that the full video has processed privately on the configured YouTube channel, then permanently removes the project’s Drive working media, part exports, and full export. YouTube copies remain available through the channel. The encrypted queue checkpoint exists only while the runner has work or unfinished cleanup to resume.
 
 Legacy storage maintenance keeps the two current archive pointers, newer archive snapshots, and snapshots pinned by the production checkpoint. When no legacy worker is using the archive, it also collects old legacy objects that none of those snapshots or the production queue references. Cleanup works from exact file lists and stops if a legacy archive pointer changes mid-run.
 
@@ -48,19 +48,9 @@ Gemini rotates eligible keys one at a time by least recent use for each model. E
 - [Production workflow](https://github.com/Wabsa-kh/manga-studio-runner/actions/workflows/daily-production.yml)
 - Open **Completed videos** in the authenticated dashboard for project Drive and YouTube links.
 
-## Supabase trial
+## Starting from empty storage
 
-The trial copies tasks, dependencies, labels, controls, and usage receipts from a saved SQLite snapshot into the private `studio_trial` schema. The import is transactional and refuses to replace an existing trial snapshot. Media stays in Drive. The trial does not start model requests or rendering.
-
-Install `psycopg[binary]` in the Python environment used for the trial. In the Supabase project’s **Connect** panel, copy the PostgreSQL connection string and set it privately as `STUDIO_TRIAL_DATABASE_URL`. Use the session pooler if the machine needs IPv4. The import account needs permission to create the trial schema. Keep the connection string outside Git.
-
-- Import a saved queue with `python postgres_trial.py --import-snapshot .private/desktop/reporting/viewer.sqlite`.
-- View a project with `python postgres_trial.py --progress PROJECT_ID`. Add `--watch` for updates every 15 seconds during active work and every minute otherwise. Close the view to stop polling.
-- To try the hosted connection, add `STUDIO_TRIAL_DATABASE_URL` as a GitHub Actions repository secret and run **Manga Studio daily production** with **supabase_trial** enabled. That run reads the saved checkpoint, imports it into a fresh trial schema, and reports database size. On subsequent trial runs it reports the existing copy. The Supabase organization’s usage page shows actual monthly egress.
-
-The local PostgreSQL trial used about 9.8 MB for the imported tables and their indexes. The serialized stage counts for the 7th Time Loop continuation were 544 bytes before transport overhead and active-task details. These measurements describe the local copy. Hosted traffic will also include claims, heartbeats, usage reservations, and input metadata.
-
-Production must have a single owner at cutover. Before starting hosted workers against Supabase, refresh the source snapshot, check task and artifact totals, prove competing claims on separate connections, and port model-usage reservations and recovery rules. Keep database permissions separate for the dashboard and workers. The existing scheduled runner still uses the Drive checkpoint.
+Supabase is disconnected from the GitHub production workflow. An idle dashboard reads an empty view when the hosted checkpoint is absent. The first new manga intake creates the queue and its encrypted Drive checkpoint. A scheduled run with an empty Drive does not create files or start work by itself. Once the last project has a verified full private YouTube release and its cleanup is complete, the runner removes its reserved Studio folders and the checkpoint, clearing the checkpoint Drive last. A new title starts a fresh workspace.
 
 ## Production bottlenecks
 

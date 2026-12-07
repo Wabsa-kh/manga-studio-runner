@@ -105,6 +105,46 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(drive.call.call_count,1)
             self.assertIn('Full Manga.mp4',drive.call.call_args.args[1][1])
 
+    def test_idle_workspaces_are_only_purged_after_release_and_checkpoint_last(self):
+        from unittest.mock import patch
+        from hosted_job import initialize_queue
+        from storage_maintenance import purge_idle_workspaces
+
+        queue = self.root/'reset.sqlite'
+        initialize_queue(queue)
+        roots = {'gdrive:':'base-id','queue:':'owner-id','alias:':'owner-id'}
+        purged = []
+
+        class Drive:
+            def __init__(self,settings,_name):
+                self.remote = settings['remote']
+
+            def run(self,command,path,*args,**kwargs):
+                if command=='lsjson':
+                    folder = roots[self.remote]
+                    return json.dumps([{'IsDir':True,'Path':'manga-studio-vnext','ID':folder}] if folder else [])
+                self.assert_target(path,args)
+                purged.append(self.remote)
+                folder = roots[self.remote]
+                for remote,identity in roots.items():
+                    if identity==folder:
+                        roots[remote] = None
+
+            def assert_target(self,path,args):
+                assert path==self.remote+'manga-studio-vnext' and '--drive-use-trash=false' in args
+
+        env = {'MANGA_RCLONE_CONFIG':'unused','MANGA_RCLONE_CONFIG_2':'unused','MANGA_RCLONE_CONFIG_3':'unused',
+               'MANGA_DRIVE_REMOTE_2':'queue:','MANGA_DRIVE_REMOTE_3':'alias:'}
+        with (patch.dict('os.environ',env,clear=True),patch('storage_maintenance.Drive',Drive)):
+            self.assertFalse(purge_idle_workspaces(queue,lambda:None))
+            with closing(sqlite3.connect(queue)) as db, db:
+                db.execute("INSERT INTO task(id,kind,payload,state,due,updated) VALUES('new','colab_discover','{}','queued',0,0)")
+            self.assertFalse(purge_idle_workspaces(queue,lambda:None,release_finished=True))
+            with closing(sqlite3.connect(queue)) as db, db:
+                db.execute("DELETE FROM task WHERE id='new'")
+            self.assertTrue(purge_idle_workspaces(queue,lambda:None,release_finished=True))
+        self.assertEqual(purged,['gdrive:','queue:'])
+
     def test_disabling_upscale_keeps_frozen_dependencies_and_restores_waiting_work(self):
         from hosted_resources import apply_upscale_mode
 

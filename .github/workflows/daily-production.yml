@@ -13,10 +13,6 @@ on:
         type: choice
         options: ['0', '1', '2']
         default: '0'
-      supabase_trial:
-        description: Copy the checkpoint into the isolated Supabase trial and measure its size
-        type: boolean
-        default: false
       queue_command:
         description: Optional dashboard queue command in JSON
         type: string
@@ -53,7 +49,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.supabase_trial && 'studio-hosted-supabase-trial' || 'studio-hosted-single-owner' }}
+  group: studio-hosted-single-owner
   cancel-in-progress: false
 jobs:
   production:
@@ -80,7 +76,6 @@ jobs:
         with:
           node-version: '24'
       - name: Install production tools
-        if: '!inputs.supabase_trial'
         run: |
           python -m pip install --disable-pip-version-check --retries 2 -r legacy/manga_bot/requirements.txt cryptography google-colab-cli==0.8.0
           if [ "$STUDIO_CHECKPOINT_CHECK" = '1' ]; then
@@ -90,11 +85,6 @@ jobs:
           fi
         env:
           STUDIO_CHECKPOINT_CHECK: ${{ inputs.checkpoint_check && '1' || '0' }}
-      - name: Install trial database driver
-        if: inputs.supabase_trial
-        run: |
-          python -m pip install --disable-pip-version-check 'psycopg[binary]' cryptography requests
-          python legacy/scripts/install_media.py rclone
       - name: Restore, produce, checkpoint and report
         id: studio
         env:
@@ -136,8 +126,6 @@ jobs:
           STUDIO_FINALIZE_ONLY: ${{ (inputs.finalize_only || inputs.cleanup_only) && '1' || '0' }}
           STUDIO_SKIP_FINALIZATION: ${{ inputs.cleanup_only && '1' || '0' }}
           STUDIO_LEGACY_RETENTION_UNREAD: ${{ vars.STUDIO_LEGACY_RETENTION_UNREAD }}
-          STUDIO_TRIAL_DATABASE_URL: ${{ inputs.supabase_trial && secrets.STUDIO_TRIAL_DATABASE_URL || '' }}
-          STUDIO_SUPABASE_TRIAL: ${{ inputs.supabase_trial && '1' || '0' }}
           STUDIO_CHECKPOINT_CHECK: ${{ inputs.checkpoint_check && '1' || '0' }}
         run: python -u public_ci.py hosted_job.py --minutes "$STUDIO_WINDOW"
       - name: Continue work after the verified checkpoint

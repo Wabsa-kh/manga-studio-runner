@@ -12,7 +12,7 @@ import time
 
 import requests
 
-from hosted_job import DriveQueue
+from hosted_job import DriveQueue, initialize_queue
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8767
@@ -39,12 +39,18 @@ def download(private, target):
         latest = folder / "current.sqlite"
         encrypted = folder / "current.aes"
         drive = DriveQueue(folder, drive_config, settings["remote"])
-        listing = json.loads(drive.run("lsjson", drive.target, "--stat", "--hash"))
-        current = {name.lower(): value.lower() for name, value in listing.get("Hashes", {}).items()}.get("md5")
-        if current and current == known:
-            return False
-        drive.load(latest, key, encrypted)
-        verified = hashlib.md5(encrypted.read_bytes()).hexdigest()
+        listing = drive.run('lsjson',drive.target,'--stat','--hash',absent_ok=True)
+        if listing is None:
+            if known=='empty' and target.exists():
+                return False
+            initialize_queue(latest)
+            verified = 'empty'
+        else:
+            current = {name.lower(): value.lower() for name,value in json.loads(listing).get('Hashes',{}).items()}.get('md5')
+            if current and current==known and target.exists():
+                return False
+            drive.load(latest,key,encrypted)
+            verified = hashlib.md5(encrypted.read_bytes()).hexdigest()
         copy_database(latest, target)
     candidate = last_read.with_suffix(".new")
     candidate.write_text(json.dumps({"fetched_utc": datetime.now(timezone.utc).isoformat(),
@@ -70,7 +76,7 @@ def view(private, auth, open_browser):
     location.mkdir(exist_ok=True)
     database = location / "viewer.sqlite"
     if not database.exists():
-        copy_database(private / "studio.sqlite", database)
+        initialize_queue(database)
     env = {**os.environ, "STUDIO_LOCAL_DB": str(database), "STUDIO_LOCAL_PORT": str(PORT),
            "STUDIO_OWNER_PID": str(os.getpid()), "STUDIO_OPERATOR_PASSWORD": auth["password"],
            "STUDIO_WORKER_TOKEN": auth["worker_token"], "STUDIO_REPORT_ONLY": "1"}

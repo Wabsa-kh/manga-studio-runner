@@ -34,6 +34,9 @@ def main():
                          r'Removed [0-9]+ unreferenced workspace files from Drive [0-9]+\.|'
                          r'Removed [0-9]+ working and cache files from verified finished parts\.)')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
+                'No production queue exists. Nothing was written to Drive.',
+                'The idle Studio workspaces and queue checkpoint were removed.',
+                'Idle workspace cleanup will retry from its saved checkpoint.',
                 'Retrieving the verified Drive export.',
                 'Uploading privately to the verified channel.', 'Private YouTube upload confirmed.',
                 'Saved ready work for an automatic follow-up.',
