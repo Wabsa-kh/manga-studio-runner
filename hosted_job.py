@@ -102,7 +102,16 @@ def apply_queue_command(raw, cloud, password, queue, save_state=None):
 
         if save_state is None:
             raise ValueError('A verified checkpoint is required before clearing Drive copies.')
-        retire_archived_release(queue,payload['slug'],save_state,time.time()+5*60*60)
+        slug = payload.get('slug','')
+        if not isinstance(slug,str) or not re.fullmatch(r'[a-z0-9-]{1,160}',slug):
+            raise ValueError('Select an exact Studio archive folder.')
+        if payload.get('queue_only') is True:
+            with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+                db.execute("INSERT OR IGNORE INTO control(name,value) VALUES(?,'{}')",('archived-release:'+slug,))
+            save_state()
+            print('Archived compilation queued.',flush=True)
+        else:
+            retire_archived_release(queue,slug,save_state,time.time()+5*60*60)
         return
     if action == "queue":
         spec = {**payload["payload"], "colab_slot": 0, "drive_slot": 0,
@@ -625,8 +634,8 @@ def hosted(minutes):
                             print("Release checkpoint pending. Retrying Drive verification.",flush=True)
 
                 if end_reason and minutes>=20 and auto_publish and os.environ.get('STUDIO_SKIP_FINALIZATION')!='1':
+                    allow_cleanup = os.environ.get("STUDIO_AUTO_TRASH")=="1"
                     try:
-                        allow_cleanup = os.environ.get("STUDIO_AUTO_TRASH")=="1"
                         while time.time()<finalization_deadline:
                             project = next_finished_project(queue, require_upload=True, finalization_only=not allow_cleanup)
                             if not project:
@@ -636,18 +645,22 @@ def hosted(minutes):
                                                allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
                             if not completed:
                                 break
-                        if allow_cleanup and time.time()<finalization_deadline:
-                            with closing(sqlite3.connect(queue,timeout=8)) as db:
-                                archived = [name.removeprefix('archived-release:') for name, in db.execute(
-                                    "SELECT name FROM control WHERE name LIKE 'archived-release:%' ORDER BY name")]
-                            for slug in archived:
-                                if time.time()>=finalization_deadline:
-                                    break
-                                retire_archived_release(queue,slug,save_cleanup,finalization_deadline)
                     except (MediaBlocked, TimeoutError):
                         print("Full release deferred. Verified parts and progress were kept.", flush=True)
                     except Exception as error:
                         print(f"Full release needs another production attempt ({type(error).__name__}).", flush=True)
+                    if allow_cleanup and time.time()<finalization_deadline:
+                        with closing(sqlite3.connect(queue,timeout=8)) as db:
+                            archived = [name.removeprefix('archived-release:') for name, in db.execute(
+                                "SELECT name FROM control WHERE name LIKE 'archived-release:%' ORDER BY name")]
+                        for slug in archived:
+                            if time.time()>=finalization_deadline:
+                                break
+                            try:
+                                print('Finalizing an archived collection.',flush=True)
+                                retire_archived_release(queue,slug,save_cleanup,finalization_deadline)
+                            except (MediaBlocked,TimeoutError,CheckpointUnavailable,OSError,ValueError):
+                                print('Archived compilation deferred. Drive video copies were retained.',flush=True)
                 if end_reason and minutes>=20 and os.environ.get("STUDIO_STORAGE_AUDIT")=="1":
                     from storage_maintenance import record_storage
 
