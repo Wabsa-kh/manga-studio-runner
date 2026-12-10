@@ -581,6 +581,16 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(run.call_count, 4)
         self.assertEqual(sleep.call_count, 3)
 
+    def test_writer_service_outage_does_not_end_production_session(self):
+        from cloud_writer import WriterHold, held_writer
+
+        transient = held_writer(WriterHold("Writer service unavailable.", transient=True))
+        exhausted = held_writer(WriterHold("Every key reached its quota."))
+        self.assertEqual(transient[0], "deferred")
+        self.assertFalse(transient[1]["key_sweep_exhausted"])
+        self.assertEqual(transient[2], 300)
+        self.assertTrue(exhausted[1]["key_sweep_exhausted"])
+
     def test_part_messages_keep_the_previous_cut_and_omit_next_part_on_final(self):
         from editorial import DEFAULT_EDITORIAL, part_messages, recap_tail
 

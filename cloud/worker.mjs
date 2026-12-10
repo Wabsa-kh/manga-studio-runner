@@ -821,7 +821,7 @@ async function handle(req,env,ctx) {
    const seconds=Math.min(86400,Math.max(60,Number(d.retry_seconds)||120));
    statements.push(db.prepare("INSERT INTO quota_hold VALUES(?,?,?) ON CONFLICT(scope,model) DO UPDATE SET until=max(quota_hold.until,excluded.until)")
       .bind(previous.quota_group,previous.model,t+seconds));
-  } else if(["401","403","502","503","504"].includes(d.status)) {
+  } else if(["401","403","500","502","503","504"].includes(d.status)) {
    const seconds=["401","403"].includes(d.status)?900:Math.min(86400,Math.max(60,Number(d.retry_seconds)||120));
    statements.push(db.prepare("INSERT INTO credential_hold VALUES(?,?,?) ON CONFLICT(credential,model) DO UPDATE SET until=max(credential_hold.until,excluded.until)")
       .bind(previous.credential,previous.model,t+seconds));

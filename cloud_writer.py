@@ -12,6 +12,10 @@ from cloud_keys import candidates, retry_after
 class WriterHold(Exception):
     """The writer can resume after a provider cooldown."""
 
+    def __init__(self, message, transient=False):
+        super().__init__(message)
+        self.transient = transient
+
 
 class WriterReview(Exception):
     """This input requires operator review."""
@@ -19,6 +23,12 @@ class WriterReview(Exception):
 
 class WriterContentRefusal(WriterReview):
     """The image-based request was declined for content."""
+
+
+def held_writer(exc):
+    """Keep transient provider outages eligible for retry in the current session."""
+    return "deferred", {"reason": str(exc),
+                        "key_sweep_exhausted": not exc.transient}, 300 if exc.transient else 180
 
 
 def process(task, body, credentials, cloud, usage, restore_original):
@@ -36,6 +46,7 @@ def process(task, body, credentials, cloud, usage, restore_original):
 
     class Provider:
         images_refused = False
+        service_unavailable = False
 
         def generate(self, stage, system, payload, pages, schema, max_tokens, thinking):
             for route in routes:
@@ -49,7 +60,8 @@ def process(task, body, credentials, cloud, usage, restore_original):
                     self.images_refused = True
                 except WriterHold:
                     continue
-            raise WriterHold("Gemini image and evidence-only writing routes are temporarily unavailable.")
+            raise WriterHold("Gemini image and evidence-only writing routes are temporarily unavailable.",
+                             transient=self.service_unavailable)
 
         def request(self, route, system, payload, pages, schema, max_tokens, thinking):
             parts = [{"text": json.dumps(payload, ensure_ascii=False)}]
@@ -133,7 +145,10 @@ unresolved until their outcome appears. Write only story narration here.
                 if code == 429:
                     held.add(row["quota_group"])
                     continue
-                if code in (401, 403, 502, 503, 504):
+                if code in (500, 502, 503, 504):
+                    self.service_unavailable = True
+                    continue
+                if code in (401, 403):
                     continue
                 if not response.ok:
                     raise WriterReview(f"Writer returned HTTP {code}.")
@@ -179,7 +194,7 @@ unresolved until their outcome appears. Write only story narration here.
             draft = write_unit(Provider(), root, {"id": body["unit"], "pages": pages,
                                "chapters": body["chapters"]}, previous)
         except WriterHold as exc:
-            return "deferred", {"reason": str(exc), "key_sweep_exhausted": True}, 180
+            return held_writer(exc)
         except (WriterReview, Attention) as exc:
             return "review", {"reason": str(exc)[:600]}, 0
     return "done", {"draft": draft, "words": draft["words"], "model": draft["model"]}, 0
