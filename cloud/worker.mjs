@@ -697,6 +697,13 @@ async function handle(req,env,ctx) {
     const fields=row.kind==="publish_private"?"p.id,p.result,p.payload":"p.id,p.result";
     const inputs=await db.prepare(`SELECT ${fields} FROM dependency d JOIN task p ON p.id=d.prerequisite WHERE d.task_id=?`).bind(row.id).all();
     row.inputs=inputs.results.map(p=>({id:p.id,...JSON.parse(p.result)}));
+    if(row.kind==="write_unit"){
+     const spec=JSON.parse(row.payload);
+     if(Array.isArray(spec.context_readings)){
+      const drafts=await db.prepare("SELECT id,result FROM task WHERE state='done' AND kind='write_unit' AND id IN (SELECT value FROM json_each(?))").bind(compact(spec.previous)).all();
+      row.inputs.push(...drafts.results.map(p=>({id:p.id,...JSON.parse(p.result)})));
+     }
+    }
     if(row.kind==="publish_private"&&inputs.results.length) row.release=JSON.parse(inputs.results[0].payload);
    }
   }

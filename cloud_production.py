@@ -45,6 +45,11 @@ def upgrade_unstarted_upscaling(queue):
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        transfer = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
+          updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
+          WHERE state='review' AND kind IN ('render_written','render_legacy','assemble_written','assemble_legacy')
+          AND json_extract(result,'$.reason') IN ('Drive operation copyto timed out.',
+            'Drive operation copyto failed: transfer or verification error.')""").rowcount
         shorter_wait = db.execute("""UPDATE task SET due=updated+180
           WHERE state='queued' AND kind IN ('colab_discover','colab_download') AND due>updated+180
           AND json_extract(result,'$.reason')='Drive receipt lookup timed out.'""").rowcount
@@ -87,7 +92,26 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait
+    return len(rows)+len(recovered)+shorter_wait+transfer
+
+
+def parallel_writer_context(queue):
+    """Replace draft-only barriers with prior source evidence; keep stable task IDs."""
+    with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        rows = db.execute("SELECT id,payload FROM task WHERE kind='write_unit' AND state='queued' AND json_extract(payload,'$.context_readings') IS NULL").fetchall()
+        for task, raw in rows:
+            body = json.loads(raw)
+            context = []
+            for previous in body.get('previous', []):
+                row = db.execute('SELECT payload FROM task WHERE id=? AND kind=\'write_unit\'', (previous,)).fetchone()
+                if row:
+                    context.extend(json.loads(row[0]).get('readings', []))
+            context = list(dict.fromkeys(context))
+            db.executemany('INSERT OR IGNORE INTO dependency VALUES(?,?)', ((task, page) for page in context))
+            db.executemany('DELETE FROM dependency WHERE task_id=? AND prerequisite=?', ((task, prior) for prior in body.get('previous', [])))
+            body['context_readings'] = context
+            db.execute('UPDATE task SET payload=?,priority=? WHERE id=?', (json.dumps(body),int(body['unit'].split('-')[-1]),task))
+        return len(rows)
 
 
 def prepare_editorial_defaults(queue):

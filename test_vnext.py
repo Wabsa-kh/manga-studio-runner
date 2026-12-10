@@ -593,6 +593,25 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(transient[2], 300)
         self.assertTrue(exhausted[1]["key_sweep_exhausted"])
 
+    def test_parallel_writer_preserves_ids_and_prior_source_dependencies(self):
+        from cloud_production import parallel_writer_context
+        from hosted_job import initialize_queue
+
+        path = self.root/'parallel.sqlite'
+        initialize_queue(path)
+        with closing(sqlite3.connect(path)) as db, db:
+            for n in range(1,4):
+                page, writer = f'read:{n}', f'write:{n}'
+                body = {'unit':f'unit-{n:04}', 'readings':[page], 'previous':[f'write:{i}' for i in range(1,n)]}
+                db.execute("INSERT INTO task(id,kind,payload,state,due,updated) VALUES(?, 'read_page','{}','done',0,0)",(page,))
+                db.execute("INSERT INTO task(id,kind,payload,state,due,updated) VALUES(?, 'write_unit',?,'queued',0,0)",(writer,json.dumps(body)))
+                db.executemany('INSERT INTO dependency VALUES(?,?)',[(writer,p) for p in [page,*body['previous']]])
+        self.assertEqual(parallel_writer_context(path),3)
+        self.assertEqual(parallel_writer_context(path),0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(set(db.execute("SELECT prerequisite FROM dependency WHERE task_id='write:3'").fetchall()),{('read:1',),('read:2',),('read:3',)})
+            self.assertEqual(json.loads(db.execute("SELECT payload FROM task WHERE id='write:3'").fetchone()[0])['context_readings'],['read:1','read:2'])
+
     def test_media_drive_service_error_is_retryable(self):
         from types import SimpleNamespace
         from unittest.mock import patch

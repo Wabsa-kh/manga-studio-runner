@@ -439,7 +439,7 @@ def hosted(minutes):
              "STUDIO_OWNER_PID":str(os.getpid())}
         os.environ.update(env)
         from cloud_runner import cloud
-        from cloud_production import prepare_editorial_defaults, queue_private_exports, reconcile, recover_known_holds, upgrade_unstarted_upscaling
+        from cloud_production import prepare_editorial_defaults, queue_private_exports, reconcile, recover_known_holds, upgrade_unstarted_upscaling, parallel_writer_context
         from project_retirement import clean_materialized_project, next_finished_project, retire, retire_archived_release, save_release_plans
         stop_at=time.time()+minutes*60
         finish_video_at=stop_at+(30*60 if minutes>=20 else 0)-45
@@ -532,6 +532,7 @@ def hosted(minutes):
                         print(f"Recovered {restored} production tasks from known failures.",flush=True)
                     balance_upscale_queue(queue, colab_slots)
                     save_release_plans(queue, reconcile(cloud))
+                    parallel_writer_context(queue)
                     assign_projects(queue)
                     if auto_publish and queue_private_exports(queue):
                         assign_projects(queue)

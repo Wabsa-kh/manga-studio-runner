@@ -42,13 +42,36 @@ def process(task, body, credentials, cloud, usage, restore_original):
     if body.get("prefer_evidence_writer"):
         routes.reverse()
     inputs = {row["id"]: row for row in task["inputs"]}
-    previous = [inputs[key]["draft"] for key in body["previous"]]
+    previous = [inputs[key]["draft"] for key in body["previous"] if key in inputs and "draft" in inputs[key]]
+    from series_writing_v9 import ledger
+    history = []
+    for key in body.get("context_readings", []):
+        entry = inputs.get(key, {})
+        if "evidence" not in entry:
+            continue
+        pages, _ = ledger([{"reading": entry["evidence"]}])
+        for page in pages:
+            history.append({"page_id":page["page_id"],"items":[{k:item[k] for k in ("kind","text","speaker")} for item in page["items"]],"uncertainties":page["uncertainties"]})
+    # Keep the nearest preceding evidence intact within a bounded prompt budget.
+    context, size = [], 0
+    for page in reversed(history):
+        size += len(json.dumps(page, ensure_ascii=False))
+        if size > 140000:
+            break
+        context.append(page)
+    context.reverse()
 
     class Provider:
         images_refused = False
         service_unavailable = False
 
         def generate(self, stage, system, payload, pages, schema, max_tokens, thinking):
+            if context:
+                payload = {**payload, "preceding_source_evidence": context}
+                system += ("\nPreceding source evidence is in original reading order and ends immediately before the current unit. "
+                           "Use it to resolve names, ongoing actions, setting and flashbacks. It is background only: never retell it, "
+                           "never cite its pages, and never add facts from it to current narration unless supported by current evidence. "
+                           "Continue an interrupted event naturally; do not invent links or repeat an introduction.")
             for route in routes:
                 if self.images_refused and not route.get("ledger_only"):
                     continue
