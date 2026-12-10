@@ -449,11 +449,17 @@ def hosted(minutes):
                   "speech": {"tts"}, "render-1": renders, "render-2": renders,
                   "assembly": {"assemble_written", "assemble_legacy"}}
         auto_publish=bool(os.environ.get("YOUTUBE_TOKEN_JSON") and os.environ.get("YOUTUBE_CHANNEL_ID"))
+        for stage, kind, count in (("reading", "read_page", 4), ("writing", "write_unit", 3), ("speech", "tts", 4)):
+            for number in range(2, count+1):
+                groups[f"{stage}-{number}"] = {kind}
         if auto_publish:
             groups["publishing"]={"publish_private"}
         core_count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
         colab_render = os.environ.get("STUDIO_RENDER_BACKEND", "colab")=="colab"
         colab_slots=configured_slots()[0] if shutil.which("colab") else []
+        if colab_render:
+            for number in range(3, len(colab_slots)+1):
+                groups[f"render-{number}"] = renders
         if (colab_render and len(colab_slots)<2) or (not colab_render and core_count<2):
             groups.pop("render-2")
         render_groups={name for name in groups if name.startswith("render-")}
@@ -547,6 +553,9 @@ def hosted(minutes):
                         print(f"Stage {group} exhausted its eligible keys; keeping its work for the next run.",flush=True)
                 if colab_render and not (set(colab_slots)-failed_render_profiles) and not render_groups<=suspended_groups:
                     colab_render=False
+                    for name in tuple(render_groups):
+                        if name not in ("render-1", "render-2"):
+                            suspended_groups.add(name)
                     if core_count>=2:
                         groups["render-2"]=renders
                         render_groups.add("render-2")
@@ -574,7 +583,7 @@ def hosted(minutes):
                             (not colab_render and (assembly_ready or assembling))):
                         continue
                     # Remote renders do not use the GitHub CPU that assembles the parts.
-                    assembly_conflicts = ("publishing",) if colab_render else ("render-1", "render-2", "publishing")
+                    assembly_conflicts = ("publishing",) if colab_render else (*render_groups, "publishing")
                     if group == "assembly" and (publish_ready or any(children.get(name) and children[name].poll() is None
                                                    for name in assembly_conflicts)):
                         continue
@@ -588,7 +597,7 @@ def hosted(minutes):
                             continue
                     if runtime_slot and runtime_slot in active_profiles:
                         continue
-                    needs_time=group in ("writing","speech") or group.startswith("colab-")
+                    needs_time=group.startswith(("writing","speech","colab-"))
                     claim_buffer=480 if needs_time and minutes>=20 else 180
                     claim_until=int(stop_at-claim_buffer)
                     if eligible and now<claim_until and now-attempted.get(group,0)>(10 if media and process and not process.returncode else 90):

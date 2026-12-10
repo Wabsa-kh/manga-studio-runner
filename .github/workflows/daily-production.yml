@@ -45,7 +45,7 @@ on:
         description: Where to render the video clips
         type: choice
         options: [colab, github]
-        default: github
+        default: colab
 permissions:
   contents: read
 concurrency:

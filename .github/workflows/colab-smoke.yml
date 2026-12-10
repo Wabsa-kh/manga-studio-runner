@@ -1,0 +1,35 @@
+name: Colab parallel GPU smoke test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [2, 3, 4, 5, 6, 7, 8]
+    env:
+      ADC: ${{ secrets[format('COLAB_ADC_JSON_{0}', matrix.slot)] }}
+    steps:
+      - uses: actions/checkout@v6
+        if: env.ADC != ''
+      - name: Test T4, upscale and NVENC
+        if: env.ADC != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q google-colab-cli==0.8.0
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/adc.json"
+          printf '%s' "$ADC" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          chmod 600 "$GOOGLE_APPLICATION_CREDENTIALS"
+          session="smoke-${GITHUB_RUN_ID}-${{ matrix.slot }}"
+          trap 'colab --auth adc stop -s "$session" >/dev/null 2>&1 || true; rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          colab --auth adc new -s "$session" --gpu T4
+          colab --auth adc upload -s "$session" animevideo_upscale.py /content/animevideo_upscale.py
+          colab --auth adc exec -s "$session" -f colab_smoke_payload.py --timeout 0
+      - name: No account registered
+        if: env.ADC == ''
+        run: echo 'Slot not configured; skipped.'

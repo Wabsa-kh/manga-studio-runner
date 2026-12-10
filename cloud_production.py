@@ -254,12 +254,12 @@ def reconcile(cloud):
             row = writer_status.get(writer)
             if row is None or row["state"] != "done":
                 blocked = True
-                break
+                continue
             render = renders[writer]
             old = render_status.get(render)
             if old is None:
                 upscale = gpu_jobs[writer][0] if writer in gpu_jobs else None
-                if new_renders < 4 and (upscale is None or upscale in gpu_status or upscale in queued_gpu):
+                if new_renders < 12 and (upscale is None or upscale in gpu_status or upscale in queued_gpu):
                     cloud("/worker/production-render", {"writer": writer, "drive_slot": drive, "upscale": upscale})
                     new_renders += 1
                 blocked = True

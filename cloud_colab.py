@@ -153,6 +153,7 @@ def process(task,cloud,render_slot=0):
             started=False
             review=None
             storage_hold=False
+            drive_retry=False
             emitted_receipt=None
             interrupted=False
             startup=time.monotonic()
@@ -188,6 +189,7 @@ def process(task,cloud,render_slot=0):
                 pulse(40)
                 stdout=command(["exec","-s",session,"-f",str(root/"colab_task_payload.py"),"--timeout","0"],3900 if rendering else 1800)
                 storage_hold=any(line.startswith("STUDIO_STORAGE_HOLD") for line in stdout.splitlines())
+                drive_retry=any(line.strip()=="STUDIO_DRIVE_RETRY" for line in stdout.splitlines())
                 emitted_receipt=next((line.removeprefix("STUDIO_TASK_RECEIPT ") for line in reversed(stdout.splitlines())
                                       if line.startswith("STUDIO_TASK_RECEIPT ")),None)
                 if rendering:
@@ -204,6 +206,7 @@ def process(task,cloud,render_slot=0):
                 elif started or (problem and 'timed out' in str(problem)):
                     stop_session(45 if started else 25)
             if review:return "review",{"reason":str(json.loads(review))[:240]},0
+            if drive_retry:return "deferred",{"reason":"Temporary Drive transfer failure during Colab rendering."},300
             if storage_hold:return "deferred",{"reason":"Registered output Drives are full or unavailable."},3600
             profiles=body.get("upscale_profiles" if stage=="colab_upscale" else "download_profiles",[])
             if problem and not started and stage=="colab_upscale":

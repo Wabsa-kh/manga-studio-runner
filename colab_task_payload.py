@@ -57,7 +57,7 @@ def configure_drives():
  return slot
 
 from asset_ledger import owner
-from cloud_media import Archive, MediaBlocked, StorageHold
+from cloud_media import Archive, MediaBlocked, StorageHold, DriveTransient
 
 owner.set(job["task"])
 slot=configure_drives()
@@ -82,6 +82,9 @@ if rendering:
    result=chapter(archive,archive.manifest(body["manifest"]),body,progress)
  except StorageHold:
   print("STUDIO_STORAGE_HOLD",flush=True)
+  sys.exit(0)
+ except DriveTransient:
+  print("STUDIO_DRIVE_RETRY",flush=True)
   sys.exit(0)
  except MediaBlocked as error:
   print("STUDIO_RENDER_HOLD "+json.dumps(str(error)),flush=True)

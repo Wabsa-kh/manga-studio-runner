@@ -62,14 +62,14 @@ class Archive:
             raise DriveTransient(f"Drive operation {args[0]} timed out.") from exc
         if result.returncode:
             text=result.stderr.decode(errors="replace").lower()
-            if args[0]=="lsjson" and any(marker in text for marker in ("directory not found", "object not found", "file not found")) and "ratelimit" not in text and "rate limit" not in text:
+            if any(marker in text for marker in ("directory not found", "object not found", "file not found")) and not transient_drive_error(text):
                 raise MediaNotFound("Drive could not find the requested object.")
             reason=("rate limit" if any(marker in text for marker in ("ratelimit","rate limit","quota exceeded"))
                     else "authorization" if any(marker in text for marker in ("invalid_client","invalid_grant","unauthorized"))
                     else "transfer or verification error")
             if reason=="rate limit":
                 raise DriveRateLimited(f"Drive operation {args[0]} failed: {reason}.")
-            if transient_drive_error(text):
+            if transient_drive_error(text) or (args[0]=="copyto" and reason=="transfer or verification error"):
                 raise DriveTransient(f"Drive operation {args[0]} failed: transfer or verification error.")
             raise MediaBlocked(f"Drive operation {args[0]} failed: {reason}.")
         return result.stdout

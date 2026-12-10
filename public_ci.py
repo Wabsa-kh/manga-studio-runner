@@ -22,7 +22,7 @@ def main():
         if field in inputs:
             env[variable] = str(inputs[field])
     summary = env.pop('GITHUB_STEP_SUMMARY', None)
-    stage_names = r'(?:reading|writing|presentation|speech|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
+    stage_names = r'(?:reading(?:-[0-9]+)?|writing(?:-[0-9]+)?|presentation|speech(?:-[0-9]+)?|assembly|publishing|render-[0-9]+|colab-[0-9]+)'
     stages = re.compile(rf'Started stage {stage_names}(?: on Colab slot [0-9]+)?')
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
