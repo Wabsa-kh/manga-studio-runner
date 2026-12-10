@@ -117,7 +117,7 @@ def process(task,cloud,render_slot=0):
                 for module in (legacy/"manga_bot").glob("*.py"):bundle.write(module,"manga_bot/"+module.name)
                 if rendering or stage=="colab_upscale":
                     bundle.write(root/"animevideo_upscale.py","animevideo_upscale.py")
-                for name in ("cloud_media.py", "asset_ledger.py"):
+                for name in ("cloud_media.py", "drive_errors.py", "asset_ledger.py"):
                     bundle.write(root/name,name)
                 if rendering:
                     for module in legacy.glob("*.py"):

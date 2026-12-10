@@ -404,7 +404,7 @@ class StoreTests(unittest.TestCase):
                 "payload":json.dumps({"drive_slot":2,"colab_slot":2})}
         receipt = {"task":"catalog","chapters":[{"name":"1","url":"https://weebcentral.com/chapters/abc"}]}
         (self.root/"legacy").mkdir()
-        for name in ("cloud_media.py", "asset_ledger.py", "legacy/series_inventory.py"):
+        for name in ("cloud_media.py", "drive_errors.py", "asset_ledger.py", "legacy/series_inventory.py"):
             (self.root/name).touch()
         profiles = {"COLAB_ADC_JSON_2":"{}", "MANGA_RCLONE_CONFIG":"source config",
                     "MANGA_RCLONE_CONFIG_2":"destination config", "MANGA_DRIVE_REMOTE_2":"drive:"}
@@ -550,11 +550,13 @@ class StoreTests(unittest.TestCase):
                       {"storage_slot":3,"drive_file_id":"file","sha256":"a"*64}),
                      ("writer","write_unit",{},"review",{"reason":"Writer validation recovery exhausted for unit: source commentary in narration"}),
                      ("writer-source","write_unit",{},"review",{"reason":"Writer source could not be hash-verified.","page":"page-35"}),
+                     ("render-transfer","render_written",{},"review",{"reason":"Drive operation copyto failed: transfer or verification error."}),
+                     ("render-timeout","render_written",{},"review",{"reason":"Drive operation copyto timed out."}),
                      ("part-two","assemble_written",{},"review",{"reason":"Destination Drive has insufficient room including the 1 GiB reserve."})]
             db.executemany("INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)",
                            ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in records))
             db.execute("INSERT INTO project_task VALUES('project','part')")
-        self.assertEqual(recover_known_holds(path),3)
+        self.assertEqual(recover_known_holds(path),5)
         self.assertEqual(recover_known_holds(path),0)
         self.assertEqual(queue_private_exports(path),1)
         self.assertEqual(queue_private_exports(path),0)
@@ -590,6 +592,17 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(transient[1]["key_sweep_exhausted"])
         self.assertEqual(transient[2], 300)
         self.assertTrue(exhausted[1]["key_sweep_exhausted"])
+
+    def test_media_drive_service_error_is_retryable(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cloud_media import Archive, DriveTransient
+
+        archive = Archive.__new__(Archive)
+        response = SimpleNamespace(returncode=1, stdout=b"", stderr=b"Error 503: Backend unavailable")
+        with patch("cloud_media.subprocess.run", return_value=response):
+            with self.assertRaises(DriveTransient):
+                archive.run(self.root/"remote.conf", ["copyto", "source", "target"])
 
     def test_part_messages_keep_the_previous_cut_and_omit_next_part_on_final(self):
         from editorial import DEFAULT_EDITORIAL, part_messages, recap_tail

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from drive_errors import transient_drive_error
 
 class MediaBlocked(Exception):
     pass
@@ -13,7 +14,10 @@ class MediaBlocked(Exception):
 class MediaNotFound(MediaBlocked):
     """Drive confirmed that the requested object does not exist."""
 
-class DriveRateLimited(MediaBlocked):
+class DriveTransient(MediaBlocked):
+    """A Drive transport or service failure that can be retried."""
+
+class DriveRateLimited(DriveTransient):
     """A temporary Drive limit deferred a verified media operation."""
 
 class StorageHold(MediaBlocked):
@@ -55,7 +59,7 @@ class Archive:
             result=subprocess.run(["rclone","--config",str(config),*args,"--retries","2",
                                "--contimeout","20s","--timeout","1m"],capture_output=True,timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            raise MediaBlocked(f"Drive operation {args[0]} timed out.") from exc
+            raise DriveTransient(f"Drive operation {args[0]} timed out.") from exc
         if result.returncode:
             text=result.stderr.decode(errors="replace").lower()
             if args[0]=="lsjson" and any(marker in text for marker in ("directory not found", "object not found", "file not found")) and "ratelimit" not in text and "rate limit" not in text:
@@ -65,6 +69,8 @@ class Archive:
                     else "transfer or verification error")
             if reason=="rate limit":
                 raise DriveRateLimited(f"Drive operation {args[0]} failed: {reason}.")
+            if transient_drive_error(text):
+                raise DriveTransient(f"Drive operation {args[0]} failed: transfer or verification error.")
             raise MediaBlocked(f"Drive operation {args[0]} failed: {reason}.")
         return result.stdout
     def free(self):
@@ -448,7 +454,7 @@ def process(task,cloud):
         return "deferred",{"reason":str(error)},300
     except StorageHold as error:
         return "deferred",{"reason":str(error)},3600
-    except DriveRateLimited as error:
+    except DriveTransient as error:
         return "deferred",{"reason":str(error)},300
     except MediaBlocked as error:
         return "review",{"reason":str(error)},0
