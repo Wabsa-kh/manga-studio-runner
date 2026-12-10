@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from cloud_keys import KEY_SWEEP_EXHAUSTED, candidates, independent_google_keys, retry_after
+from drive_errors import transient_drive_error
 
 BASE=os.environ["STUDIO_URL"].rstrip("/")
 TOKEN=os.environ["STUDIO_WORKER_TOKEN"]
@@ -75,7 +76,7 @@ def restore_original(task,body,folder):
         raise SourceUnavailable("Storage transfer timed out before generation.") from error
     if run.returncode:
         details=run.stderr.decode(errors="replace").lower()
-        if any(marker in details for marker in ("rate limit","ratelimit","i/o timeout","connection reset","502","503","504")):
+        if transient_drive_error(details):
             raise SourceUnavailable("Storage is temporarily unavailable before generation.")
         return None
     if not path.is_file():return None

@@ -61,7 +61,9 @@ def recover_known_holds(queue):
             AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND (settled IS NULL OR status='unknown')))
           OR (kind='write_unit' AND (json_extract(result,'$.reason') LIKE 'Writer validation recovery exhausted%source commentary in narration%'
               OR json_extract(result,'$.reason')='Writer content screening rejected this unit.')
-            AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL)))
+            AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND settled IS NULL))
+          OR (kind='write_unit' AND json_extract(result,'$.reason')='Writer source could not be hash-verified.'
+            AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id)))
           AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='automatic_recovery_v1')""").fetchall()
         for task, in rows:
             db.execute("UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),progress=0 WHERE id=?",(task,))

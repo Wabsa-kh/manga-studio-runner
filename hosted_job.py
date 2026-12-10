@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from desktop_backup import HEADER, decrypt
 from desktop_projects import assign_projects
+from drive_errors import transient_drive_error
 from cloud_colab import RENDER_KINDS, RENDER_UNAVAILABLE
 from cloud_keys import KEY_SWEEP_EXHAUSTED
 from cloud_media import MediaBlocked
@@ -173,16 +174,28 @@ class DriveQueue:
         self.target = remote + OBJECT
 
     def run(self, *args, absent_ok=False):
-        for attempt in range(2):
+        refreshed = False
+        for attempt in range(4):
             try:
                 proc = subprocess.run([*self.command, *map(str,args), "--retries", "2",
                                        "--contimeout", "15s", "--timeout", "30s"],
                                       capture_output=True, timeout=90)
             except subprocess.TimeoutExpired:
-                raise CheckpointUnavailable("Hosted queue Drive transfer timed out.") from None
+                if attempt == 3:
+                    raise CheckpointUnavailable("Hosted queue Drive transfer timed out.") from None
+                print("Queue Drive transfer timed out. Retrying.", flush=True)
+                time.sleep((8, 20, 45)[attempt])
+                continue
             error = proc.stderr.decode(errors="replace").lower()
-            if (attempt==0 and proc.returncode and "401" in error
+            if (not refreshed and proc.returncode and "401" in error
                     and "invalid authentication credentials" in error and self.refresh_access_token()):
+                refreshed = True
+                continue
+            if proc.returncode and transient_drive_error(error):
+                if attempt == 3:
+                    raise CheckpointUnavailable("Hosted queue Drive request limit persisted after retries.")
+                print("Queue Drive request limit reached. Retrying.", flush=True)
+                time.sleep((8, 20, 45)[attempt])
                 continue
             break
         if proc.returncode:

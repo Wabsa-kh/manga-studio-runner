@@ -549,17 +549,37 @@ class StoreTests(unittest.TestCase):
             records=[("part","assemble_written",{"part":"part-003","drive_slot":2,"title":"Story"},"done",
                       {"storage_slot":3,"drive_file_id":"file","sha256":"a"*64}),
                      ("writer","write_unit",{},"review",{"reason":"Writer validation recovery exhausted for unit: source commentary in narration"}),
+                     ("writer-source","write_unit",{},"review",{"reason":"Writer source could not be hash-verified.","page":"page-35"}),
                      ("part-two","assemble_written",{},"review",{"reason":"Destination Drive has insufficient room including the 1 GiB reserve."})]
             db.executemany("INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)",
                            ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in records))
             db.execute("INSERT INTO project_task VALUES('project','part')")
-        self.assertEqual(recover_known_holds(path),2)
+        self.assertEqual(recover_known_holds(path),3)
         self.assertEqual(recover_known_holds(path),0)
         self.assertEqual(queue_private_exports(path),1)
         self.assertEqual(queue_private_exports(path),0)
         with closing(sqlite3.connect(path)) as db:
             raw=db.execute("SELECT payload FROM task WHERE kind='publish_private'").fetchone()[0]
         self.assertEqual(json.loads(raw),{"drive_slot":3,"title":"Story | Manga Recap Part 3"})
+
+    def test_drive_quota_errors_retry_without_reviewing_saved_pages(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from drive_errors import transient_drive_error
+        from hosted_job import DriveQueue
+
+        quota = b"Error 403: Quota exceeded for quota metric 'Queries', reason RATE_LIMIT_EXCEEDED"
+        self.assertTrue(transient_drive_error(quota.decode()))
+        self.assertFalse(transient_drive_error("Error 404: File not found"))
+        queue = DriveQueue.__new__(DriveQueue)
+        queue.command = ["rclone", "--config", "hidden"]
+        failures = [SimpleNamespace(returncode=1, stderr=quota, stdout=b"") for _ in range(3)]
+        success = SimpleNamespace(returncode=0, stderr=b"", stdout=b"verified")
+        with patch("hosted_job.subprocess.run", side_effect=[*failures,success]) as run, \
+             patch("hosted_job.time.sleep") as sleep:
+            self.assertEqual(queue.run("lsjson", "gdrive:test"), b"verified")
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
 
     def test_part_messages_keep_the_previous_cut_and_omit_next_part_on_final(self):
         from editorial import DEFAULT_EDITORIAL, part_messages, recap_tail

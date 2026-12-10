@@ -34,6 +34,8 @@ def main():
                          r'Removed [0-9]+ unreferenced workspace files from Drive [0-9]+\.|'
                          r'Removed [0-9]+ working and cache files from verified finished parts\.)')
     messages = {'Private queue checkpoint verified.', 'Private queue restored and verified without writes.',
+                'Queue Drive request limit reached. Retrying.',
+                'Queue Drive transfer timed out. Retrying.',
                 'No production queue exists. Nothing was written to Drive.',
                 'The idle Studio workspaces and queue checkpoint were removed.',
                 'Idle workspace cleanup will retry from its saved checkpoint.',
@@ -60,6 +62,8 @@ def main():
             line = raw.strip()
             if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup, compilation)):
                 print(line, flush=True)
+            elif line == 'CheckpointUnavailable: Hosted queue Drive request limit persisted after retries.':
+                print('Hosted queue Drive request limit persisted after retries.', flush=True)
         result = child.wait()
     status = 'Production command completed.' if result == 0 else 'Production command needs attention.'
     print(status, flush=True)
