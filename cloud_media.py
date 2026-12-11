@@ -1,5 +1,6 @@
 """Recover a frozen legacy part on independent GitHub workers, without mutating it."""
 import hashlib
+import configparser
 import json
 import os
 import shutil
@@ -79,7 +80,18 @@ class Archive:
         return self if slot==self.dest else Archive(self.root,slot)
     def output_drive(self, required, excluded=()):
         unchecked = False
-        for slot in (self.dest,*(slot for slot in range(2,9) if slot!=self.dest)):
+        slots = [self.dest,*(slot for slot in range(2,9) if slot!=self.dest)]
+        if required >= 2*RESERVE:
+            def dedicated(slot):
+                config = configparser.ConfigParser(interpolation=None)
+                try:
+                    config.read_string(os.environ.get(f'MANGA_RCLONE_CONFIG_{slot}',''))
+                    remote = os.environ.get(f'MANGA_DRIVE_REMOTE_{slot}','').rstrip(':')
+                    return bool(config.get(remote,'client_id',fallback=''))
+                except configparser.Error:
+                    return False
+            slots.sort(key=lambda slot: not dedicated(slot))
+        for slot in slots:
             if slot in excluded:
                 continue
             if not os.environ.get(f"MANGA_RCLONE_CONFIG_{slot}") or not os.environ.get(f"MANGA_DRIVE_REMOTE_{slot}"):
@@ -132,7 +144,7 @@ class Archive:
             raise MediaBlocked("Unsupported page archive.")
         if checksum(path)!=digest:raise MediaBlocked("Page checksum mismatch.")
         return path
-    def put_video(self,path,kind,timeout=1800):
+    def put_video(self,path,kind,timeout=3600):
         length=path.stat().st_size
         digest=checksum(path);name=f"{kind}/{digest[:2]}/{digest}{path.suffix.lower()}"
         md5=checksum(path,"md5")
@@ -147,7 +159,19 @@ class Archive:
                 raise
             try:
                 goal=storage.destination+"/"+name
-                storage.call(storage.target,["copyto",str(path),goal,"--immutable","--checksum"],timeout)
+                # Larger chunks reduce request count; the upload may finish even if its response is lost.
+                flags=["--drive-chunk-size","64M","--low-level-retries","10"] if length>=RESERVE else []
+                try:
+                    storage.call(storage.target,["copyto",str(path),goal,"--immutable","--checksum",*flags],timeout)
+                except DriveTransient as upload_error:
+                    try:
+                        existing=json.loads(storage.call(storage.target,["lsjson",goal,"--stat","--hash"],120))
+                    except (MediaBlocked,ValueError):
+                        raise upload_error
+                    hashes={k.lower():v.lower() for k,v in existing.get('Hashes',{}).items()}
+                    if existing.get('Size')!=length or hashes.get('md5')!=md5:
+                        raise upload_error
+                    return {"object":name,"sha256":digest,"bytes":length,"drive_file_id":existing.get("ID"),"storage_slot":storage.dest}
                 result=json.loads(storage.call(storage.target,["lsjson",goal,"--stat","--hash"],120))
                 hashes={k.lower():v for k,v in result.get("Hashes",{}).items()}
                 if result.get("Size")!=length or hashes.get("md5","").lower()!=md5:

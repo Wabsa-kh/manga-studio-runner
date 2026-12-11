@@ -108,7 +108,7 @@ def process(task,cloud,render_slot=0):
             try:
                 previous=receipt()
             except ColabIssue as exc:
-                if stage not in {"colab_discover","colab_download"} or not exc.retryable:
+                if stage not in {"colab_discover","colab_download","render_written","render_legacy"} or not exc.retryable:
                     raise
                 # Immutable path and checksums protect retries of the inexpensive source stages.
                 previous=None
