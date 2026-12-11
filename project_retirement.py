@@ -517,6 +517,19 @@ def retire(queue, project, checkpoint, *, purge_working=False, force_cleanup=Fal
         if not journal.get('verified_release'):
             journal['verified_release'] = final
             save()
+        # When this is the last non-legacy project, the idle workspace purge
+        # can remove the reserved folders in a handful of Drive operations.
+        with closing(sqlite3.connect(queue,timeout=8)) as db:
+            last_project = not db.execute("""SELECT 1 FROM task t WHERE NOT EXISTS(
+                SELECT 1 FROM project_task p WHERE p.project=? AND p.task_id=t.id)
+                UNION ALL SELECT 1 FROM control WHERE name LIKE 'archived-release:%' LIMIT 1""",(project,)).fetchone()
+        if last_project and not any(chapter['url'].startswith('legacy:') for chapter in catalog.get('chapters',[])):
+            count=delete_records(queue,project)
+            with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+                db.execute("INSERT OR REPLACE INTO control(name,value) VALUES('idle_storage_cleanup','1')")
+            checkpoint()
+            print(f"Removed {count} project records and their associated dashboard logs.",flush=True)
+            return True
         if not journal.get('upload_checkpoints_removed'):
             remove_upload_checkpoints(queue,project,folder,files,final)
             journal['upload_checkpoints_removed'] = True

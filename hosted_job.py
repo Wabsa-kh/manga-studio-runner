@@ -674,7 +674,7 @@ def hosted(minutes):
                                 break
                             print("Finalizing a verified full video.", flush=True)
                             completed = retire(queue, project, save_cleanup, purge_working=True, deadline=finalization_deadline,
-                                               allow_cleanup=allow_cleanup, reclaim_before_final=allow_cleanup)
+                                               allow_cleanup=allow_cleanup, reclaim_before_final=False)
                             released_project = released_project or bool(completed)
                             if not completed:
                                 break
