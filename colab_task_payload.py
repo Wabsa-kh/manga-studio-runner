@@ -71,6 +71,7 @@ def publish_receipt(receipt):
 if rendering:
  from cloud_media import chapter
  from cloud_written_media import render_written
+ from manga_bot.core import Attention
 
  os.environ["STUDIO_RENDER_GPU"]=job.get("accelerator", "")
  def progress(percent):
@@ -88,6 +89,9 @@ if rendering:
   sys.exit(0)
  except MediaBlocked as error:
   print("STUDIO_RENDER_HOLD "+json.dumps(str(error)),flush=True)
+  sys.exit(0)
+ except Attention as error:
+  print("STUDIO_RENDER_HOLD "+json.dumps("Media validation: "+str(error)[:400]),flush=True)
   sys.exit(0)
  result.update({"render_backend":"colab" if result.get("source")!="legacy" else "archive",
                 "colab_slot":job["colab_slot"], "render_vcpus":len(os.sched_getaffinity(0)),

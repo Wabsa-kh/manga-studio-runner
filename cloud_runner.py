@@ -540,7 +540,11 @@ def main():
         except subprocess.TimeoutExpired:
             outcome,result,delay="deferred",{"reason":"A local media or Drive operation timed out. Saved work will be reused."},300
         except Exception as exc:
-            outcome,result,delay="review",{"reason":"Worker error: "+type(exc).__name__},0
+            from manga_bot.core import Attention
+            if isinstance(exc, Attention) and task['kind'] in ('render_written','render_legacy','assemble_written','assemble_legacy'):
+                outcome,result,delay="review",{"reason":"Media validation: "+str(exc)[:400]},0
+            else:
+                outcome,result,delay="review",{"reason":"Worker error: "+type(exc).__name__},0
         finally:
             owner.reset(asset_owner)
         try:
