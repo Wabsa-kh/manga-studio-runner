@@ -27,6 +27,7 @@ def main():
     exhausted = re.compile(rf'Stage {stage_names} exhausted its eligible keys; keeping its work for the next run\.')
     key_hold = re.compile(rf'Session ended: remaining work blocked after key sweep: {stage_names}(?:, {stage_names})*')
     recovered = re.compile(r'Recovered [0-9]+ production tasks from known failures\.')
+    assembly_progress = re.compile(r'Assembly (?:downloaded [0-9]+ clips|joined [0-9]+ clips in [0-9.]+s|verified in [0-9.]+s|uploading [0-9.]+ GiB to Drive [0-9]+)\.')
     compilation = re.compile(r'(?:Preparing Part [0-9]+ of [0-9]+\.|Compilation failed during (?:part preparation|final join) \((?:runner disk full|invalid video timestamps|runner memory exhausted|invalid video data|encoder error)\)\.)')
     cleanup = re.compile(r'(?:Released [0-9]+ rendered clips after verifying the finished parts\.|'
                          r'Full release needs another production attempt \([A-Za-z]+\)\.|'
@@ -60,7 +61,7 @@ def main():
                           stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace') as child:
         for raw in child.stdout:
             line = raw.strip()
-            if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup, compilation)):
+            if line in messages or any(pattern.fullmatch(line) for pattern in (stages, exhausted, key_hold, recovered, cleanup, compilation, assembly_progress)):
                 print(line, flush=True)
             elif line == 'CheckpointUnavailable: Hosted queue Drive request limit persisted after retries.':
                 print('Hosted queue Drive request limit persisted after retries.', flush=True)

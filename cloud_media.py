@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from drive_errors import transient_drive_error
 
@@ -159,6 +160,8 @@ class Archive:
                 raise
             try:
                 goal=storage.destination+"/"+name
+                if kind=="parts":
+                    print(f"Assembly uploading {length / RESERVE:.2f} GiB to Drive {storage.dest}.",flush=True)
                 # Larger chunks reduce request count; the upload may finish even if its response is lost.
                 flags=["--drive-chunk-size","64M","--low-level-retries","10"] if length>=RESERVE else []
                 try:
@@ -286,16 +289,30 @@ def stream_signature(path, ffprobe):
 
 def join_verified(archive, clips, body, ffmpeg, ffprobe, progress):
     from render_tasks import inspect_video
+    started=time.monotonic()
     listing = archive.root / "clips.txt"
     listing.write_text("".join(f"file '{clip.name}'" + chr(10) for clip in clips), encoding="ascii")
     final = archive.root / "video.mp4"
     subprocess.run([ffmpeg,"-v","error","-y","-f","concat","-safe","1","-i",str(listing),"-c","copy",
                     "-movflags","+faststart",str(final)],check=True,capture_output=True,timeout=900)
-    subprocess.run([ffmpeg,"-v","error","-xerror","-i",str(final),"-f","null","-"],
-                   check=True,capture_output=True,timeout=2700)
+    progress(82)
+    print(f"Assembly joined {len(clips)} clips in {time.monotonic()-started:.1f}s.",flush=True)
+    # Inputs were individually verified and the concat is a stream copy. Scan
+    # every packet, then decode around each join rather than decoding hours again.
+    subprocess.run([ffmpeg,"-v","error","-xerror","-i",str(final),"-map","0:v:0","-map","0:a:0","-c","copy","-f","null","-"],
+                   check=True,capture_output=True,timeout=900)
     meta=inspect_video(final,ffprobe)
+    position=0.0
+    for clip in clips:
+        start=max(0.0,position-0.5)
+        subprocess.run([ffmpeg,"-v","error","-xerror","-ss",str(start),"-i",str(final),"-t","1.5","-f","null","-"],
+                       check=True,capture_output=True,timeout=45)
+        position+=inspect_video(clip,ffprobe)["duration"]
+    subprocess.run([ffmpeg,"-v","error","-xerror","-ss",str(max(0.0,meta['duration']-1.5)),"-i",str(final),"-t","1.5","-f","null","-"],
+                   check=True,capture_output=True,timeout=45)
     timeline=part_timeline(clips,final,body,ffprobe,meta["fps"])
     progress(95)
+    print(f"Assembly verified in {time.monotonic()-started:.1f}s.",flush=True)
     return {**meta,**archive.put_video(final,"parts"),"units":len(body.get("units",clips)),"part":body["part"],
             "publication":"private archive","title":body.get("title"),"timeline":timeline}
 
@@ -419,6 +436,7 @@ def assemble_verified(archive,rows,body,order,inputs,progress):
             item = source[unit]
             preloaded[unit] = archive.get_output("renders",item,archive.root/f"input-{i:03}.mp4",".mp4")
             progress(10 + int(60 * (i + 1) / len(order)))
+        print(f"Assembly downloaded {len(order)} clips.",flush=True)
         clips=[preloaded[unit] for unit in order]
         if editorial is not None:
             clips=add_editorial_clips(archive,clips,editorial,by_id,ffmpeg,ffprobe,

@@ -682,7 +682,7 @@ async function handle(req,env,ctx) {
     WHERE ${recoverableGeneration}`)
     .bind(t,t,t-600).run();
   }
-  const row=await db.prepare(`UPDATE task SET state='running',worker=?,lease=?,expires=?,attempts=attempts+1,updated=?
+  const row=await db.prepare(`UPDATE task SET state='running',worker=?,lease=?,expires=?,attempts=attempts+1,updated=?,progress=0
     WHERE id=(SELECT id FROM task WHERE ((state='queued' AND due<=?) OR (state='running' AND expires<=?))
               AND NOT EXISTS(SELECT 1 FROM dependency dep JOIN task needed ON needed.id=dep.prerequisite
                              WHERE dep.task_id=task.id AND needed.state!='done'
