@@ -107,6 +107,14 @@ def speech_timing(archive, audio, draft, transcribe):
     names = list(dict.fromkeys(entity["name"] for entity in draft["entities"] if entity["name"]))
     beats = draft["beats"]
     signature = digest({"audio": checksum(audio), "beats": beats, "names": names, "version": 2})
+    if len(beats) == 1:
+        # There is no internal camera boundary to infer from speech recognition.
+        with wave.open(str(audio), "rb") as clip:
+            duration = clip.getnframes() / clip.getframerate()
+        if duration <= 0:
+            raise MediaBlocked("Narration contains no samples.")
+        return {"signature": signature, "method": "Measured single-beat audio", "words": [],
+                "cues": [{"beat_id": beats[0]["id"], "start": 0.0, "end": duration}]}
     target = archive.root / "alignment"
     target.mkdir()
     cached = target / "speech-timing.json"

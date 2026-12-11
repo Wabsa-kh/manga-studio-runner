@@ -45,6 +45,13 @@ def upgrade_unstarted_upscaling(queue):
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        short_alignment = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
+          updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
+          WHERE state='review' AND kind='render_written'
+          AND json_extract(result,'$.reason')='Media validation: Speech alignment failed after two local models'
+          AND EXISTS(SELECT 1 FROM dependency d JOIN task w ON w.id=d.prerequisite
+             WHERE d.task_id=task.id AND w.kind='write_unit' AND w.state='done'
+             AND json_array_length(w.result,'$.draft.beats')=1)""").rowcount
         transfer = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
           updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
           WHERE state='review' AND kind IN ('render_written','render_legacy','assemble_written','assemble_legacy')
@@ -93,7 +100,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait+transfer
+    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment
 
 
 def parallel_writer_context(queue):
