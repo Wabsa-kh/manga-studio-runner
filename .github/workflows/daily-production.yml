@@ -122,7 +122,7 @@ jobs:
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
           STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
           STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit || inputs.cleanup_only) && '1' || '0' }}
-          STUDIO_AUTO_TRASH: ${{ (github.event_name == 'schedule' || inputs.finalize_only || inputs.cleanup_only) && '1' || '0' }}
+          STUDIO_AUTO_TRASH: ${{ (inputs.verification_run || inputs.checkpoint_check || inputs.control_only) && '0' || '1' }}
           STUDIO_FINALIZE_ONLY: ${{ (inputs.finalize_only || inputs.cleanup_only) && '1' || '0' }}
           STUDIO_SKIP_FINALIZATION: ${{ inputs.cleanup_only && '1' || '0' }}
           STUDIO_LEGACY_RETENTION_UNREAD: ${{ vars.STUDIO_LEGACY_RETENTION_UNREAD }}

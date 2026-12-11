@@ -179,7 +179,8 @@ def finalize_video(folder, slug, title, files, journal, save, deadline, *, youtu
             digest = checksum(local)
             if direct and direct['sha256']!=digest:
                 raise MediaBlocked('The rebuilt compilation differs from the saved upload. The parts were preserved.')
-            receipt = direct or {**meta,'sha256':digest,'bytes':local.stat().st_size,'storage_slot':2,'full_compilation':True}
+            receipt = direct or {**meta,'sha256':digest,'bytes':local.stat().st_size,
+                                 'storage_slot':files[0]['drive_slot'],'full_compilation':True}
             if not direct:
                 direct = journal['direct_compilation'] = receipt
                 save()

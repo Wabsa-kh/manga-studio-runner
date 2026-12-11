@@ -50,8 +50,8 @@ def encode(command, stage, deadline):
 
 def normalize(ffmpeg, source, target, part, deadline=float('inf')):
     interval=story_interval(part)
-    video="scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30"
-    audio="aresample=48000"
+    video="scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,setpts=N/(30*TB)"
+    audio="aresample=48000,asetpts=N/SR/TB"
     if interval:
         start,end,fps=interval
         video=f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,"+video
@@ -59,7 +59,8 @@ def normalize(ffmpeg, source, target, part, deadline=float('inf')):
         audio=f"atrim=start={float(start/fps):.9f}:end={float(end/fps):.9f},asetpts=PTS-STARTPTS,{audio},apad,atrim=duration={duration:.9f}"
     encode([ffmpeg,"-v","error","-xerror","-y","-i",str(source),"-map","0:v:0","-map","0:a:0",
                     "-vf",video,"-af",audio,"-c:v","libx264","-preset","veryfast","-crf","17",
-                    "-pix_fmt","yuv420p","-c:a","flac","-ac","1",str(target)],
+                    "-pix_fmt","yuv420p","-bf","0","-video_track_timescale","90000",
+                    "-c:a","pcm_s16le","-ac","1",str(target)],
            'part preparation',deadline)
 
 
@@ -96,12 +97,19 @@ def compile_collection(collection, output, connections, scratch=None, *, deadlin
             drive.run("copyto",drive.root+name,str(source),timeout=execution_timeout(deadline,1800))
             if checksum(source)!=part["sha256"]:
                 raise ValueError("Archived input did not match its original SHA-256.")
-            target=folder/f"part-{part['part']:03}.mkv"
+            # MOV preserves exact video ticks and PCM sample timestamps. Matroska's
+            # millisecond timestamps can overlap at a stream-copy concat boundary.
+            target=folder/f"part-{part['part']:03}.mov"
             normalize(ffmpeg,source,target,part,deadline)
             normalized.append(target)
             source.unlink()
         listing=folder/"ordered.txt"
-        listing.write_text(''.join(f"file '{path.name}'\n" for path in normalized),encoding="ascii")
+        entries=[]
+        for part,path in zip(parts,normalized):
+            interval=story_interval(part)
+            duration=float((interval[1]-interval[0])/interval[2]) if interval else inspect_video(path,ffprobe)['duration']
+            entries.append(f"file '{path.name}'\nduration {duration:.9f}\n")
+        listing.write_text(''.join(entries),encoding="ascii")
         final=Path(destination)/"compilation.mp4"
         encode([ffmpeg,"-v","error","-xerror","-y","-f","concat","-safe","1","-i",str(listing),
                         "-c:v","copy","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final)],
@@ -109,6 +117,14 @@ def compile_collection(collection, output, connections, scratch=None, *, deadlin
         verified=inspect_video(final,ffprobe)
         if verified["width"]!=1920 or verified["height"]!=1080 or verified["duration"]<=0:
             raise ValueError("The compilation did not verify at 1080p.")
+        intervals=[story_interval(part) for part in parts]
+        if all(interval and interval[2]==30 for interval in intervals):
+            expected=sum(end-start for start,end,_ in intervals)
+            actual=subprocess.check_output([ffprobe,"-v","error","-select_streams","v:0",
+                "-show_entries","stream=nb_frames","-of","csv=p=0",str(final)],
+                timeout=execution_timeout(deadline,60),text=True).strip()
+            if not actual.isdecimal() or int(actual)!=expected:
+                raise MediaBlocked("The full compilation frame count differs from the verified story ranges.")
         final.rename(output)
 
 
