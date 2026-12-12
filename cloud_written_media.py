@@ -1,6 +1,7 @@
 """Render an accepted current-generation script using verified source and speech receipts."""
 import hashlib
 import json
+import os
 import re
 import time
 import wave
@@ -165,7 +166,7 @@ def panel_coverage(camera, readings, pages):
 
 def render_written(archive, task, body, progress):
     from PIL import Image
-    from manga_bot.camera_v11 import plan
+    from manga_bot.camera_v11 import plan, policy
     from manga_bot.media import transcribe
     from cloud_render import render
     from render_tasks import inspect_video, media_tools
@@ -220,18 +221,28 @@ def render_written(archive, task, body, progress):
     inputs_ready = time.monotonic()
     progress(35)
     timing = speech_timing(archive, audio, draft, transcribe)
-    layouts = subject_layouts(readings,index)
-    focus = match_focus_phrases(draft["beats"], timing, index, layouts)
-    camera = plan(draft["beats"], timing["cues"], index, pages, layouts,
-                  {"width": 1920, "height": 1080, "fps": 30, "crf": 17,
+    settings = {"width": 1920, "height": 1080, "fps": 30, "crf": 17,
                    "drift": 0.0015, "zoom_drift": 0.001, "yaw_degrees": 0.28,
                    "move_seconds": 0.46, "minimum_hold": 1.45, "zoom_relax":0.92,
-                   "transitions": ["wipe_right", "dissolve", "wipe_left"]}, focus)
-    polish_camera(camera, pages, draft['beats'])
-    if anime:
-        camera["config"].update(interpolation="cubic",motion_blur=0)
-    coverage = panel_coverage(camera, readings, pages)
-    prefilter_pages(camera, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
+                   "transitions": ["wipe_right", "dissolve", "wipe_left"]}
+    if os.environ.get('STUDIO_PANEL_DIRECTION','1')=='1':
+        from cloud_panel_direction import direct_panels
+        settings.update(drift=0,zoom_drift=0,yaw_degrees=0,motion_blur=0)
+        camera, coverage = direct_panels(readings,draft,timing,pages,archive.root,policy(settings))
+        coverage.update(rectangle_cards=sum('card' in shot for shot in camera['shots']),
+                        page_fallbacks=sum('card' not in shot for shot in camera['shots']),
+                        word_anchors=sum(row['sync']=='spoken phrase' for row in camera['panel_direction']))
+        fallback = {'config':camera['config'],'shots':[shot for shot in camera['shots'] if 'card' not in shot]}
+        prefilter_pages(fallback, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
+    else:
+        layouts = subject_layouts(readings,index)
+        focus = match_focus_phrases(draft["beats"], timing, index, layouts)
+        camera = plan(draft["beats"], timing["cues"], index, pages, layouts, settings, focus)
+        polish_camera(camera, pages, draft['beats'])
+        if anime:
+            camera["config"].update(interpolation="cubic",motion_blur=0)
+        coverage = panel_coverage(camera, readings, pages)
+        prefilter_pages(camera, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
     progress(50)
     target = archive.root / "render"
     render_start = time.monotonic()

@@ -59,6 +59,7 @@ def process(task,cloud,render_slot=0):
             if rendering:
                 job["inputs"]=task.get("inputs",[])
                 job["colab_slot"]=slot
+                job["panel_direction"]=os.environ.get('STUDIO_PANEL_DIRECTION','1')
             if rendering or stage=="colab_upscale":
                 job["drives"]={str(number):{"config":os.environ[f"MANGA_RCLONE_CONFIG_{number}"],
                                             "remote":os.environ[f"MANGA_DRIVE_REMOTE_{number}"]}
@@ -125,7 +126,7 @@ def process(task,cloud,render_slot=0):
                             bundle.write(module,module.name)
                     bundle.write(legacy/"manga_bot"/"requirements.txt","requirements.txt")
                     bundle.write(legacy/"narration_style.txt","narration_style.txt")
-                    for name in ("cloud_render.py","cloud_written_media.py","cloud_camera.py",
+                    for name in ("cloud_render.py","cloud_written_media.py","cloud_camera.py","cloud_panel_direction.py",
                                  "cloud_camera_cuda.py","render_tasks.py","store.py","editorial.py"):
                         bundle.write(root/name,name)
                 else:

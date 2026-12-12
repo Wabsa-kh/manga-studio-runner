@@ -74,6 +74,7 @@ if rendering:
  from manga_bot.core import Attention
 
  os.environ["STUDIO_RENDER_GPU"]=job.get("accelerator", "")
+ os.environ["STUDIO_PANEL_DIRECTION"]=job.get("panel_direction", "1")
  def progress(percent):
   print(f"Colab render progress: {percent}%",flush=True)
  try:

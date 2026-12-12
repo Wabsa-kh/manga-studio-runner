@@ -80,15 +80,22 @@ class NvencSubprocess:
 
 def render(data, audio, target):
     from manga_bot import render_v11
+    from cloud_panel_direction import PanelCompositor
     import numpy as np
 
     base_frames = render_v11.Frames
 
     class DirectedFrames(base_frames):
+        def __init__(self, plan):
+            super().__init__(plan)
+            self.panels = PanelCompositor(plan) if plan.get('panel_direction') else None
+
         def frame(self, moment):
             shots = self.data['shots']
             index = next((i for i,shot in enumerate(shots) if shot['start']<=moment<shot['end']),len(shots)-1)
             shot = shots[index]
+            if self.panels and 'card' in shot:
+                return self.panels.frame(shot,moment)
             mode = shot['transition']
             span = min(self.cfg['transition_seconds'],shot['duration']/5)
             remaining = shot['end']-moment
@@ -96,6 +103,7 @@ def render(data, audio, target):
                 return super().frame(moment)
             front = self.image(shot,moment-shot['start'])
             if mode=='cut':
+                self.cache = {path: value for path,value in self.cache.items() if path==shot['source_path']}
                 return front
             following = shots[index+1]
             back = self.image(following,0)
@@ -128,10 +136,13 @@ def render_with_hardware(data, audio, target, render_v11):
     if os.environ.get("STUDIO_RENDER_GPU")=="T4":
         from cloud_camera_cuda import verify_camera
 
-        try:
-            camera, camera_check = verify_camera(render_v11, data)
-        except Exception as error:
-            camera_check = {"passed": False, "reason": f"CUDA setup or frame check failed ({type(error).__name__})"}
+        # Layer compositing uses clipped screen regions. CUDA still encodes
+        # the verified frame stream when its quality test passes.
+        if not data.get('panel_direction'):
+            try:
+                camera, camera_check = verify_camera(render_v11, data)
+            except Exception as error:
+                camera_check = {"passed": False, "reason": f"CUDA setup or frame check failed ({type(error).__name__})"}
         try:
             with TemporaryDirectory(prefix="encoder-check-", dir=Path(target).parent) as temp:
                 encoder_check = test_encoder(render_v11, data, Path(temp))

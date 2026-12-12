@@ -120,6 +120,7 @@ jobs:
           STUDIO_WINDOW: ${{ inputs.verification_run && '8' || (inputs.production_minutes || '180') }}
           STUDIO_CONTINUATION: ${{ inputs.continuation_index || '0' }}
           STUDIO_RENDER_BACKEND: ${{ inputs.render_backend || 'colab' }}
+          STUDIO_PANEL_DIRECTION: ${{ vars.STUDIO_PANEL_DIRECTION || '1' }}
           STUDIO_CONTROL_ONLY: ${{ inputs.control_only && '1' || '0' }}
           STUDIO_STORAGE_AUDIT: ${{ (github.event_name == 'schedule' || inputs.storage_audit || inputs.cleanup_only) && '1' || '0' }}
           STUDIO_AUTO_TRASH: ${{ (inputs.verification_run || inputs.checkpoint_check || inputs.control_only) && '0' || '1' }}

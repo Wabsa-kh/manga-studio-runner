@@ -13,6 +13,27 @@ from app import create_server
 from store import Store
 
 class StoreTests(unittest.TestCase):
+    def test_panel_direction_keeps_uncited_actions_and_protects_spilling_dialogue(self):
+        from cloud_panel_direction import crop_bounds, panel_starts, source_panels
+
+        panels = [
+            {'id':'p-panel-1','region':[0,.0,1,.24],'description':'At the computer'},
+            {'id':'p-panel-2','region':[0,.26,1,.24],'description':'The keyboard key goes down',
+             'texts':[{'kind':'speech','region':[.1,.20,.25,.14],'text':'Press the keyboard key'}]},
+            {'id':'p-panel-3','region':[0,.53,1,.31],'description':'The covered wagon races by'},
+        ]
+        readings=[{'page_id':'p','evidence':{'pages':[{'panels':panels}]}}]
+        beats=[{'id':'first','page_id':'p','source_ids':['p-panel-1-event-1']},
+               {'id':'later','page_id':'p','source_ids':['p-panel-3-event-1']}]
+        _, assigned=source_panels(readings,beats)
+        self.assertEqual([[p['id'] for p in row] for row in assigned.values()],
+                         [['p-panel-1','p-panel-2'],['p-panel-3']])
+        self.assertIsNone(crop_bounds(panels[0],panels,[]))
+        self.assertIsNone(crop_bounds(panels[1],panels,[]))
+        words=[{'word':'keyboard','start':1.1},{'word':'key','start':1.25},{'word':'goes','start':1.38}]
+        self.assertEqual(panel_starts(panels[:2],{'start':0,'end':3}, words, 30),
+                         [(0,33,'beat start'),(33,90,'spoken phrase')])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
