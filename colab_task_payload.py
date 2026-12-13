@@ -10,23 +10,34 @@ import sys
 import time
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 started=time.monotonic()
-ROOT=Path("/content/vnext")
+job_path=Path("/content/vnext-job.json")
+job=json.loads(job_path.read_text())
+stage=job["kind"]
+intake=stage in ("colab_discover","colab_download")
+shared=Path("/content/vnext-intake")
+workspace=TemporaryDirectory(prefix="chapter-",dir="/content") if intake else None
+ROOT=Path(workspace.name) if workspace else Path("/content/vnext")
+if intake:
+ job_path.unlink()
+ shared.mkdir(exist_ok=True)
 ROOT.mkdir(exist_ok=True)
 with zipfile.ZipFile("/content/vnext-pipeline.zip") as bundle:bundle.extractall(ROOT)
 sys.path.insert(0,str(ROOT))
-job=json.loads(Path("/content/vnext-job.json").read_text())
 body=job["body"]
 source=ROOT/"source";source.mkdir(exist_ok=True)
 output=ROOT/"output";output.mkdir(exist_ok=True)
-stage=job["kind"]
 rendering=stage in ("render_written","render_legacy")
 provision=["requests","Pillow","numpy","tzdata"]
 provision+=["typer","rich","opencv-python-headless"] if stage=="colab_upscale" else ["beautifulsoup4","tqdm","fpdf2","ebooklib"]
 if rendering:
  provision=["-r",str(ROOT/"requirements.txt")]
-subprocess.run([sys.executable,"-m","pip","install","-q",*provision],check=True)
+ready=shared/"python-ready"
+if not intake or not ready.is_file():
+ subprocess.run([sys.executable,"-m","pip","install","-q",*provision],check=True)
+ if intake:ready.touch()
 if rendering and job.get("accelerator")=="T4" and not find_spec("cupy"):
  try:
   subprocess.run([sys.executable,"-m","pip","install","-q","cupy-cuda12x"],check=True,timeout=120)
@@ -140,7 +151,7 @@ if stage=="colab_upscale":
  if len(hashes)==1:extra["source_sha256"]=hashes[0]
 else:
  from manga_bot.ingest import vendor,verified_images
- repo=vendor(ROOT,"downloader");sys.path.insert(0,str(repo))
+ repo=vendor(shared if intake else ROOT,"downloader");sys.path.insert(0,str(repo))
  from weebcentral_scraper import WeebCentralScraper
  from functools import lru_cache
  from series_inventory import natural_key

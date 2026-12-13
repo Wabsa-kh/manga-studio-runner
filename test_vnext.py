@@ -524,18 +524,47 @@ class StoreTests(unittest.TestCase):
                 "payload":json.dumps({"drive_slot":2,"colab_slot":2})}
         receipt = {"task":"catalog","chapters":[{"name":"1","url":"https://weebcentral.com/chapters/abc"}]}
         (self.root/"legacy").mkdir()
-        for name in ("cloud_media.py", "drive_errors.py", "asset_ledger.py", "legacy/series_inventory.py"):
+        for name in ("cloud_media.py", "drive_errors.py", "asset_ledger.py", "legacy/series_inventory.py",
+                     "colab_task_payload.py"):
+            (self.root/name).touch()
+        profiles = {"COLAB_ADC_JSON_2":"{}", "MANGA_RCLONE_CONFIG":"source config",
+                    "MANGA_RCLONE_CONFIG_2":"destination config", "MANGA_DRIVE_REMOTE_2":"drive:"}
+        receipts = iter((receipt,{"task":"chapter","artifacts":[{"name":"001.png"}]}))
+        def command(args, **kwargs):
+            if args[0] == "rclone":
+                raise TimeoutExpired(args, kwargs["timeout"])
+            output = "STUDIO_TASK_RECEIPT " + json.dumps(next(receipts)) if "exec" in args else ""
+            return CompletedProcess(args,0,output.encode(),b"")
+        with (patch.dict("os.environ",profiles), patch("cloud_colab.__file__", str(self.root/"cloud_colab.py")),
+              patch("cloud_colab.session_home",return_value=self.root),patch("cloud_colab._intake_sessions",{}),
+              patch("cloud_colab.subprocess.run",side_effect=command) as run):
+            self.assertEqual(process(task,Mock()),("done",receipt,0))
+            self.assertEqual(sum(call.args[0][0]=="rclone" for call in run.call_args_list),1)
+            self.assertEqual(process({**task,"id":"chapter","kind":"colab_download"},Mock())[0],"done")
+            commands = [call.args[0] for call in run.call_args_list if call.args[0][0]=="colab"]
+            self.assertEqual(sum("new" in args for args in commands),1)
+            self.assertEqual(sum("/content/vnext-pipeline.zip" in args for args in commands),1)
+            self.assertTrue(all("--config" in args for args in commands))
+
+    def test_colab_startup_can_rotate_when_receipt_lookup_is_unavailable(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import Mock, patch
+        from cloud_colab import process
+
+        task = {"id":"chapter","kind":"colab_download","lease":"lease",
+                "payload":json.dumps({"drive_slot":2,"colab_slot":2,"download_profiles":[2,3]})}
+        (self.root/"legacy").mkdir()
+        for name in ("cloud_media.py","drive_errors.py","asset_ledger.py","legacy/series_inventory.py"):
             (self.root/name).touch()
         profiles = {"COLAB_ADC_JSON_2":"{}", "MANGA_RCLONE_CONFIG":"source config",
                     "MANGA_RCLONE_CONFIG_2":"destination config", "MANGA_DRIVE_REMOTE_2":"drive:"}
         def command(args, **kwargs):
-            if args[0] == "rclone":
-                raise TimeoutExpired(args, kwargs["timeout"])
-            output = "STUDIO_TASK_RECEIPT " + json.dumps(receipt) if "exec" in args else ""
-            return CompletedProcess(args,0,output.encode(),b"")
-        with (patch.dict("os.environ",profiles), patch("cloud_colab.__file__", str(self.root/"cloud_colab.py")),
+            return CompletedProcess(args,1,b"",b"temporary service failure")
+        with (patch.dict("os.environ",profiles),patch("cloud_colab.__file__",str(self.root/"cloud_colab.py")),
+              patch("cloud_colab.session_home",return_value=self.root),patch("cloud_colab._intake_sessions",{}),
               patch("cloud_colab.subprocess.run",side_effect=command) as run):
-            self.assertEqual(process(task,Mock()),("done",receipt,0))
+            status,result,delay = process(task,Mock())
+            self.assertEqual((status,result["rotate_colab"],delay),("deferred",True,60))
             self.assertEqual(sum(call.args[0][0]=="rclone" for call in run.call_args_list),1)
 
     def test_t4_encoder_preserves_frame_format_and_requires_quality(self):

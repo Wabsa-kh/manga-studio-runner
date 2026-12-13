@@ -551,6 +551,11 @@ def main():
             pulse.join()
         if committed and outcome=="deferred" and result.get("key_sweep_exhausted"):
             return KEY_SWEEP_EXHAUSTED
+        if committed and outcome=="deferred" and result.get("rotate_colab") and task["kind"] in (
+                "colab_download","colab_discover"):
+            # Let the scheduler give this profile a breather. Other configured
+            # download profiles can claim the rotated chapter meanwhile.
+            break
         if committed and outcome=="deferred" and result.get("colab_render_unavailable"):
             from cloud_colab import RENDER_UNAVAILABLE
 

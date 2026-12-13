@@ -1,4 +1,5 @@
 """Dispatch a single assigned task to an independently authorized Colab runtime."""
+import atexit
 import hashlib
 import json
 import os
@@ -12,6 +13,29 @@ from pathlib import Path
 
 RENDER_UNAVAILABLE = 76
 RENDER_KINDS = {"render_written", "render_legacy"}
+INTAKE_KINDS = {"colab_discover", "colab_download"}
+_intake_sessions = {}
+_session_home = None
+
+
+def session_home():
+    global _session_home
+    if _session_home is None:
+        _session_home = tempfile.TemporaryDirectory(prefix="studio-colab-sessions-")
+    return Path(_session_home.name)
+
+
+@atexit.register
+def close_intake_sessions():
+    for slot, (name,adc_path,config) in tuple(_intake_sessions.items()):
+        try:
+            subprocess.run(["colab","--auth","adc","--config",str(config),"stop","-s",name],
+                           env={**os.environ,"GOOGLE_APPLICATION_CREDENTIALS":str(adc_path)},
+                           capture_output=True,timeout=20)
+        except (OSError,subprocess.SubprocessError):
+            pass
+        finally:
+            _intake_sessions.pop(slot,None)
 
 class ColabIssue(Exception):
     def __init__(self,message,retryable=False,gpu_cooldown=600):
@@ -34,6 +58,7 @@ def process(task,cloud,render_slot=0):
     body=json.loads(task["payload"])
     stage=task["kind"]
     rendering=stage in RENDER_KINDS
+    intake=stage in INTAKE_KINDS
     slot=render_slot if rendering else int(body["colab_slot"])
     target=int(body["drive_slot"])
     suffix="" if slot==1 else f"_{slot}"
@@ -46,7 +71,9 @@ def process(task,cloud,render_slot=0):
             return "deferred",{"reason":"The selected Colab or Drive profile is unavailable.","colab_render_unavailable":True},60
         return "review",{"reason":"The assigned Colab or Drive profile is not configured."},0
     root=Path(__file__).resolve().parent
-    legacy=root/"legacy";session="vnext-"+hashlib.sha256((task["id"]+task["lease"]).encode()).hexdigest()[:14]
+    legacy=root/"legacy"
+    reusable=_intake_sessions.get(slot) if intake else None
+    session=reusable[0] if reusable else "vnext-"+hashlib.sha256((task["id"]+task["lease"]).encode()).hexdigest()[:14]
     stable_receipt=hashlib.sha256(task["id"].encode()).hexdigest()
     receipt_path=f"{target_name}manga-studio-vnext/receipts/{stable_receipt}.json"
     lease={"id":task["id"],"lease":task["lease"]}
@@ -65,7 +92,7 @@ def process(task,cloud,render_slot=0):
                                             "remote":os.environ[f"MANGA_DRIVE_REMOTE_{number}"]}
                                for number in range(2,9) if os.environ.get(f"MANGA_RCLONE_CONFIG_{number}")
                                and os.environ.get(f"MANGA_DRIVE_REMOTE_{number}")}
-            secure={"adc.json":adc,"target.conf":target_conf,"job.json":json.dumps(job)}
+            secure={"target.conf":target_conf,"job.json":json.dumps(job)}
             for name,value in secure.items():
                 file=work/name
                 file.write_text(value,encoding="utf-8");file.chmod(0o600)
@@ -126,15 +153,20 @@ def process(task,cloud,render_slot=0):
                             bundle.write(module,module.name)
                     bundle.write(legacy/"manga_bot"/"requirements.txt","requirements.txt")
                     bundle.write(legacy/"narration_style.txt","narration_style.txt")
-                    for name in ("cloud_render.py","cloud_written_media.py","cloud_camera.py","cloud_panel_direction.py",
+                    for name in ("cloud_render.py","cloud_written_media.py","cloud_narration.py","cloud_camera.py","cloud_panel_direction.py",
                                  "cloud_camera_cuda.py","render_tasks.py","store.py","editorial.py"):
                         bundle.write(root/name,name)
                 else:
                     bundle.write(legacy/"series_inventory.py","series_inventory.py")
-            env={**os.environ,"GOOGLE_APPLICATION_CREDENTIALS":str(work/"adc.json")}
+            profile=session_home()/f"profile-{slot}" if intake else work
+            profile.mkdir(exist_ok=True)
+            adc_file=profile/"adc.json"
+            adc_file.write_text(adc,encoding="utf-8");adc_file.chmod(0o600)
+            config=profile/"sessions.json"
+            env={**os.environ,"GOOGLE_APPLICATION_CREDENTIALS":str(adc_file)}
             def command(parts,timeout=180):
                 try:
-                    result=subprocess.run(["colab","--auth","adc",*parts],env=env,
+                    result=subprocess.run(["colab","--auth","adc","--config",str(config),*parts],env=env,
                         capture_output=True,timeout=timeout)
                 except subprocess.TimeoutExpired as exc:
                     if rendering and parts[0]=="new" and "--gpu" in parts:
@@ -151,7 +183,7 @@ def process(task,cloud,render_slot=0):
                     raise ColabIssue(f"Colab {parts[0]} failed on assigned profile.",retry)
                 return result.stdout.decode(errors="replace")
             problem=None
-            started=False
+            started=bool(reusable)
             review=None
             storage_hold=False
             drive_retry=False
@@ -162,11 +194,11 @@ def process(task,cloud,render_slot=0):
             def interrupt(_signal,_frame):
                 nonlocal interrupted
                 interrupted=True
-                raise ColabIssue("The Colab render reached the production shutdown window.",True)
+                raise ColabIssue("The Colab task reached the production shutdown window.",True)
             def stop_session(timeout):
                 try:command(["stop","-s",session],timeout)
                 except ColabIssue:pass
-            previous_handler=signal.signal(signal.SIGTERM,interrupt) if rendering else None
+            previous_handler=signal.signal(signal.SIGTERM,interrupt) if rendering or intake else None
             try:
                 if rendering:
                     print(f"Requesting a T4 for {body['unit']} on Colab slot {slot}.",flush=True)
@@ -180,15 +212,28 @@ def process(task,cloud,render_slot=0):
                     else:
                         job["accelerator"]="T4"
                         (work/"job.json").write_text(json.dumps(job),encoding="utf-8")
-                else:
+                elif not reusable:
                     command(["new","-s",session,*(["--gpu","T4"] if stage=="colab_upscale" else [])],200)
                 started=True
                 startup_seconds=round(time.monotonic()-startup,1)
                 pulse(20)
-                command(["upload","-s",session,str(work/"pipeline.zip"),"/content/vnext-pipeline.zip"])
+                if not reusable:
+                    command(["upload","-s",session,str(work/"pipeline.zip"),"/content/vnext-pipeline.zip"])
+                if intake:
+                    _intake_sessions[slot]=(session,adc_file,config)
                 command(["upload","-s",session,str(work/"job.json"),"/content/vnext-job.json"])
                 pulse(40)
-                stdout=command(["exec","-s",session,"-f",str(root/"colab_task_payload.py"),"--timeout","0"],3900 if rendering else 1800)
+                payload=root/"colab_task_payload.py"
+                if intake:
+                    # The notebook kernel is reused. Run each chapter in a
+                    # fresh Python process so task files, imports and credentials
+                    # have the same lifetime as that chapter.
+                    code=payload.read_text(encoding="utf-8")
+                    payload=work/"run-intake.py"
+                    payload.write_text("import subprocess, sys\n"
+                                       f"sys.exit(subprocess.run([sys.executable, '-c', {code!r}]).returncode)\n",
+                                       encoding="utf-8")
+                stdout=command(["exec","-s",session,"-f",str(payload),"--timeout","0"],3900 if rendering else 1800)
                 storage_hold=any(line.startswith("STUDIO_STORAGE_HOLD") for line in stdout.splitlines())
                 drive_retry=any(line.strip()=="STUDIO_DRIVE_RETRY" for line in stdout.splitlines())
                 emitted_receipt=next((line.removeprefix("STUDIO_TASK_RECEIPT ") for line in reversed(stdout.splitlines())
@@ -200,9 +245,14 @@ def process(task,cloud,render_slot=0):
             except ColabIssue as exc:
                 problem=exc
             finally:
-                if rendering:
+                if rendering or intake:
                     signal.signal(signal.SIGTERM,previous_handler)
-                if stage!='colab_upscale':
+                if intake:
+                    if problem or storage_hold or drive_retry or not emitted_receipt:
+                        _intake_sessions.pop(slot,None)
+                        if started or (problem and 'timed out' in str(problem)):
+                            stop_session(20)
+                elif stage!='colab_upscale':
                     stop_session(25 if rendering else 80)
                 elif started or (problem and 'timed out' in str(problem)):
                     stop_session(45 if started else 25)
@@ -213,7 +263,15 @@ def process(task,cloud,render_slot=0):
             if problem and not started and stage=="colab_upscale":
                 return "deferred",{"reason":str(problem),"gpu_cooldown":problem.gpu_cooldown,
                                    "rotate_colab":len(profiles)>1},60
-            artifact=verify_receipt(json.loads(emitted_receipt)) if emitted_receipt else receipt()
+            try:
+                artifact=verify_receipt(json.loads(emitted_receipt)) if emitted_receipt else (
+                    receipt() if started or not problem else None)
+            except ColabIssue:
+                if problem is None:
+                    raise
+                # A failed receipt lookup must not hide the runtime error or
+                # prevent startup failures rotating to another profile.
+                artifact=None
             if artifact:
                 if stage=='colab_upscale' and startup_seconds is not None:
                     artifact.setdefault('timings_seconds',{})['runtime_start']=startup_seconds
