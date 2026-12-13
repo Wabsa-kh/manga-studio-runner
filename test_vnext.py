@@ -13,8 +13,40 @@ from app import create_server
 from store import Store
 
 class StoreTests(unittest.TestCase):
-    def test_panel_direction_keeps_uncited_actions_and_protects_spilling_dialogue(self):
-        from cloud_panel_direction import crop_bounds, panel_starts, source_panels
+    def test_speech_lead_in_requires_a_verified_start(self):
+        from cloud_narration import LEAD_IN, boundary, pace_factor, payload
+
+        text = "Yoshio opened the box and found a letter inside."
+        words = [{"word":word,"start":i*.3,"end":i*.3+.2}
+                 for i,word in enumerate(f"{LEAD_IN} {text}".split())]
+        self.assertAlmostEqual(boundary(text,words),4.415)
+        with self.assertRaises(ValueError):
+            boundary(text,[word for word in words if word["word"]!="Yoshio"])
+        self.assertEqual(payload(text)["input"][0]["content"][0]["text"],f"{LEAD_IN}\n\n{text}")
+        self.assertEqual(pace_factor(208),1.0)
+
+    def test_passing_panel_matches_camera_velocity_at_the_spoken_boundary(self):
+        from cloud_panel_direction import camera_coordinates, connect_shots, motion_pose
+
+        shots = [
+            {'page_id':'p','duration':2,'initial':{'x':0,'y':-y,'z':1},
+             'moves':[],'action':False}
+            for y in (0,300,600)
+        ]
+        report = [{'layout':'intact page','sync':'paced within beat'} for _ in shots]
+        connect_shots(shots,report)
+        arriving,departing = shots[0]['moves'][0],shots[1]['moves'][0]
+        self.assertEqual(report[1]['entry'],'pass')
+        self.assertEqual(arriving['exit_velocity'],departing['entry_velocity'])
+        self.assertLess(departing['entry_velocity'][1],0)
+        self.assertEqual(departing['at'],0)
+        first = camera_coordinates(motion_pose(arriving,1))
+        second = camera_coordinates(motion_pose(departing,0))
+        for a,b in zip(first,second):
+            self.assertAlmostEqual(a,b)
+
+    def test_panel_direction_keeps_uncited_actions_and_prioritizes_visual_bounds(self):
+        from cloud_panel_direction import panel_bounds, panel_starts, source_panels
 
         panels = [
             {'id':'p-panel-1','region':[0,.0,1,.24],'description':'At the computer'},
@@ -28,11 +60,78 @@ class StoreTests(unittest.TestCase):
         _, assigned=source_panels(readings,beats)
         self.assertEqual([[p['id'] for p in row] for row in assigned.values()],
                          [['p-panel-1','p-panel-2'],['p-panel-3']])
-        self.assertIsNone(crop_bounds(panels[0],panels,[]))
-        self.assertIsNone(crop_bounds(panels[1],panels,[]))
+        self.assertEqual(panel_bounds(panels[1], []), (0,.26,1,.5))
         words=[{'word':'keyboard','start':1.1},{'word':'key','start':1.25},{'word':'goes','start':1.38}]
         self.assertEqual(panel_starts(panels[:2],{'start':0,'end':3}, words, 30),
                          [(0,33,'beat start'),(33,90,'spoken phrase')])
+
+    def test_panel_direction_rejects_a_late_match_on_a_dense_page(self):
+        from cloud_panel_direction import panel_starts
+
+        panels = [{'description': description} for description in (
+            'The reader', 'Internet connection is required', 'The warning',
+            'The reaction', 'The decision')]
+        words = [{'word': 'Internet', 'start': 14.0}, {'word': 'connection', 'start': 14.3}]
+        intervals = panel_starts(panels, {'start': 0, 'end': 20}, words, 30)
+        self.assertEqual([start for start, _, _ in intervals], [0,120,240,360,480])
+
+    def test_spoken_reaction_cues_the_character_panel(self):
+        from cloud_panel_direction import panel_starts
+
+        panels = [
+            {'description':'Another section of the document with rules.'},
+            {'description':'The reader reacts to the rule.',
+             'texts':[{'kind':'thought','text':'Talk about a cop-out!'}]},
+            {'description':'He leans back and considers the reply.'},
+        ]
+        words = [{'word':'cop-out','start':3.1}]
+        frames = panel_starts(panels,{'start':0,'end':9},words,30)
+        self.assertEqual(frames[1][0],93)
+        self.assertEqual(frames[1][2],'spoken phrase')
+
+    def test_panel_glide_settles_at_next_panel_and_stops_at_page_reveal(self):
+        from cloud_panel_direction import connect_shots
+
+        boxes = [(.51,.05,.97,.36),(.03,.05,.49,.36),(.03,.39,.49,.7)]
+        shots = [
+            {'page_id':'q' if index==2 else 'p', 'duration':2, 'focus_bounds':box, 'moves':[],
+             'initial':{'x':index*250, 'y':0, 'z':1}, 'spoken':'A wagon was speeding.'}
+            for index, box in enumerate(boxes)
+        ]
+        report = [{'entry':'open'} for _ in boxes]
+        connect_shots(shots,report)
+        self.assertEqual([row['entry'] for row in report], ['open','glide','cut'])
+        self.assertEqual(shots[0]['moves'][0]['to'], shots[1]['initial'])
+        self.assertLess(shots[0]['moves'][0]['yaw'], 0)
+        self.assertEqual(shots[1]['transition'], 'cut')
+        self.assertEqual(shots[1]['moves'], [])
+
+    def test_character_framing_shifts_toward_subject_without_cropping_the_panel(self):
+        from cloud_panel_direction import page_pose
+
+        panel = (.5,.1,.96,.4)
+        size = (720,1080)
+        centered = page_pose(panel,size)
+        focused = page_pose(panel,size,(.83,.19,.9,.33))
+        self.assertEqual(centered['z'],focused['z'])
+        self.assertLess(focused['x'],centered['x'])
+        left = 960+(panel[0]-.5)*720*focused['z']+focused['x']
+        right = 960+(panel[2]-.5)*720*focused['z']+focused['x']
+        self.assertGreaterEqual(left,60)
+        self.assertLessEqual(right,1860)
+
+    def test_document_regions_share_a_view_until_the_character_reaction(self):
+        from cloud_panel_direction import group_panels
+
+        boxes = [(.56,.04,.93,.32),(.05,.04,.54,.35),(.65,.4,.95,.65)]
+        shots = [
+            {'focus_bounds':box,'page_size':(720,1080),'duration':2,'subject':None,
+             'action':False,'context':i<2} for i,box in enumerate(boxes)
+        ]
+        report = [{'beat':'one'} for _ in shots]
+        group_panels(shots,report)
+        self.assertEqual(shots[0]['initial'],shots[1]['initial'])
+        self.assertNotEqual(shots[1]['initial'],shots[2]['initial'])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

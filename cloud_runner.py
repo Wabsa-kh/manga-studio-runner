@@ -342,8 +342,9 @@ def transcribe_audio(task,body,credentials):
 def synthesize(task,body,credentials):
     import wave
     from cloud_media import Archive, MediaBlocked, RESERVE, StorageHold
+    from cloud_narration import ENDPOINT, MODEL, PROFILE, VOICE, payload, write_response
     text=body["text"]
-    route=dict(provider="google",id="gemini-3.8-flash-tts",rpm=2,rpd=9)
+    route=dict(provider="google",id=MODEL,rpm=2,rpd=9)
     with tempfile.TemporaryDirectory(prefix="studio-tts-") as temporary:
         folder=Path(temporary)
         archive=Archive(folder,body["drive_slot"])
@@ -358,14 +359,9 @@ def synthesize(task,body,credentials):
             if not reserved:continue
             receipt={"id":task["id"],"lease":task["lease"],"reservation":reserved}
             start=time.monotonic()
-            style=("Use one steady Charon narrator throughout. Neutral conversational English with consistent "
-                   "accent, pitch, pacing, and microphone distance. Read dialogue in the same voice.")
-            payload=dict(model=route["id"],input=[dict(type="user_input",content=[
-                dict(type="text",text=text,annotations=[dict(type="speech_metadata",style=style)])])],
-                response_format={"type":"audio"},generation_config={"speech_config":[{"voice":"Charon"}]})
             try:
-                response=requests.post("https://generativelanguage.googleapis.com/v1beta/interactions",
-                    headers={"x-goog-api-key":row["api_key"]},json=payload,timeout=(15,380),allow_redirects=False)
+                response=requests.post(ENDPOINT,headers={"x-goog-api-key":row["api_key"]},
+                    json=payload(text),timeout=(15,380),allow_redirects=False)
             except requests.RequestException:
                 cloud("/worker/settle",{**receipt,"status":"unknown","elapsed_ms":round((time.monotonic()-start)*1000)})
                 return "review",{"reason":"Speech request acceptance is unknown. One retry is eligible after cooldown."},0
@@ -379,20 +375,20 @@ def synthesize(task,body,credentials):
                 return "review",{"reason":f"Speech provider returned HTTP {code}."},0
             result=response.json()
             counts=result.get("usage",{})
-            clips=[c for step in result.get("steps",[]) if step.get("type")=="model_output"
-                     for c in step.get("content",[]) if c.get("type")=="audio"]
             cloud("/worker/settle",{**receipt,"status":"200","elapsed_ms":elapsed,
                     "input_tokens":counts.get("total_input_tokens"),"output_tokens":counts.get("total_output_tokens")})
-            if len(clips)!=1:return "review",{"reason":"Speech returned an unexpected number of audio blocks."},0
             audio=folder/"narration.wav"
-            audio.write_bytes(base64.b64decode(clips[0]["data"],validate=True))
-            with wave.open(str(audio),"rb") as wav:
-                seconds=wav.getnframes()/wav.getframerate()
+            try:
+                write_response(result,audio)
+                with wave.open(str(audio),"rb") as wav:
+                    seconds=wav.getnframes()/wav.getframerate()
+            except (ValueError, wave.Error, EOFError):
+                return "review",{"reason":"The speech provider returned invalid WAV audio."},0
             try:artifact=archive.put_video(audio,"speech")
             except MediaBlocked as exc:
                 return "review",{"reason":"Speech generated but the archive could not be committed: "+str(exc)},0
-            return "done",{**artifact,"model":route["id"],"voice":"Charon","audio_seconds":round(seconds,3),
-                           "speech_text":" ".join(text.split())},0
+            return "done",{**artifact,"model":MODEL,"voice":VOICE,"audio_seconds":round(seconds,3),
+                           "speech_profile":PROFILE,"speech_text":" ".join(text.split())},0
     return "deferred",{"reason":"All Gemini speech keys failed or are on cooldown.", "key_sweep_exhausted":True},180
 
 def check_profiles(credentials):

@@ -1,12 +1,9 @@
-"""Direct the existing AI page evidence as ordered, narration-timed panel shots."""
+"""Turn ordered AI panel evidence into narration-timed moves over intact pages."""
 from collections import defaultdict
-from functools import lru_cache
 import math
-from pathlib import Path
 import re
 
-from cloud_camera import projected_page
-from cloud_media import MediaBlocked, checksum
+from cloud_media import MediaBlocked
 
 
 def rect(box):
@@ -14,48 +11,26 @@ def rect(box):
     return max(0, x), max(0, y), min(1, x + width), min(1, y + height)
 
 
-def area(box):
-    return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
-
-
-def intersection(a, b):
-    return area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
-
-
 def union(a, b):
     return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
-def crop_bounds(panel, neighbors, subjects):
-    """Keep the panel and its dialogue intact. Return None for ambiguous borders."""
+def panel_bounds(panel, subjects):
+    # Protect the panel art and any detected subject extending beyond it.
     bounds = rect(panel['region'])
-    original_area = area(bounds)
-    if original_area < .003:
-        return None
-    for text in panel.get('texts', []):
-        bubble = rect(text['region'])
-        expanded = union(bounds, bubble)
-        if area(expanded) > 1.18 * original_area:
-            return None
-        bounds = expanded
-    for subject in subjects:
-        if all(abs(a-b) < .004 for a,b in zip(subject['panel_box'], panel['region'])):
-            expanded = union(bounds, rect(subject['subject_box']))
-            if area(expanded) > 1.18 * original_area:
-                return None
-            bounds = expanded
-    for neighbor in neighbors:
-        if neighbor['id'] == panel['id']:
-            continue
-        if intersection(bounds, rect(neighbor['region'])) > .085 * area(bounds):
-            return None
-        for text in neighbor.get('texts', []):
-            if text.get('kind') not in ('speech', 'thought', 'caption', 'narration'):
-                continue
-            other = rect(text['region'])
-            if intersection(bounds, other) > max(.0005, .10 * area(other)):
-                return None
-    return bounds
+    subject = panel_subject(panel, subjects)
+    return union(bounds, subject) if subject else bounds
+
+
+def panel_subject(panel, subjects):
+    bounds = rect(panel['region'])
+    for candidate in subjects:
+        if all(abs(a-b) < .004 for a,b in zip(candidate['panel_box'], panel['region'])):
+            focus = rect(candidate['subject_box'])
+            x,y = (focus[0]+focus[2])/2, (focus[1]+focus[3])/2
+            if bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
+                return focus
+    return None
 
 
 def source_panels(readings, beats):
@@ -104,18 +79,35 @@ def panel_starts(panels, cue, words, fps):
     spoken = [(token, round(w['start']*fps)) for w in words if cue['start'] <= w['start'] < cue['end']
               for token in tokens(w['word'])]
     phrases = defaultdict(list)
+    compounds = set()
     for pos in range(len(spoken)):
         for length in (2, 3, 4):
-            phrase = tuple(t for t,_ in spoken[pos:pos+length])
-            if len(phrase)==length and sum(len(t)>=4 for t in phrase)>=2:
+            window = spoken[pos:pos+length]
+            phrase = tuple(t for t,_ in window)
+            compound = length==2 and len(window)==2 and window[0][1]==window[1][1] and sum(map(len,phrase))>=6
+            if compound:
+                compounds.add(phrase)
+            if len(phrase)==length and (compound or sum(len(t)>=4 for t in phrase)>=2):
                 phrases[phrase].append(spoken[pos][1])
+
+    def phrase_hits(terms):
+        return [(length, matches[0]) for length in (2,3,4) for offset in range(len(terms)-length+1)
+                if len(matches := phrases.get(tuple(terms[offset:offset+length]), []))==1]
+
     anchors = {}
     for i,panel in enumerate(panels[1:],1):
-        text = ' '.join([panel.get('description',''),*panel.get('visible_events',[]),
-                         *(t['text'] for t in panel.get('texts',[]) if t.get('kind')!='metadata')])
-        terms = tokens(text)
-        hits = [(length, matches[0]) for length in (2,3,4) for offset in range(len(terms)-length+1)
-                if len(matches := phrases.get(tuple(terms[offset:offset+length]), []))==1]
+        description = panel.get('description','')
+        terms = tokens(' '.join([description,*panel.get('visible_events',[])]))
+        hits = phrase_hits(terms)
+        if not hits and not panel_context(panel) and re.search(
+                r'\b(?:react|thought|think|question|read|speak|look)\w*\b', description.lower()):
+            for bubble in panel.get('texts', []):
+                if bubble.get('kind') not in ('speech','thought'):
+                    continue
+                bubble_words = tokens(bubble['text'])
+                hits.extend((length,at) for length,at in phrase_hits(bubble_words) if length>=3)
+                hits.extend((5,phrases[pair][0]) for pair in zip(bubble_words,bubble_words[1:])
+                            if pair in compounds and len(phrases[pair])==1)
         if hits:
             longest = max(length for length,_ in hits)
             anchors[i] = min(at for length,at in hits if length==longest)
@@ -126,10 +118,16 @@ def panel_starts(panels, cue, words, fps):
                        and sum(value==token for value,_ in spoken)==1]
         if action_hits:
             anchors[i] = min([*action_hits,anchors.get(i,end)])
-    minimum = max(1, min(round(.8*fps), (end-start)//len(panels)))
+    minimum = max(1, min(round(.90*fps), (end-start)//len(panels)))
+    # A repeated rule, name or reaction in a dense page can be spoken long
+    # after the first panel that contains it. Keep tentative phrase matches
+    # from forcing the rest of the page into a rapid succession of cuts.
+    allowance = max(round(.95*fps), .22*(end-start))
     keys = [(0,start)]
     for i,at in sorted(anchors.items()):
-        if keys[-1][1]+minimum*(i-keys[-1][0]) <= at <= end-minimum*(len(panels)-i):
+        baseline = start+(end-start)*i/len(panels)
+        if (abs(at-baseline) <= allowance and
+                keys[-1][1]+minimum*(i-keys[-1][0]) <= at <= end-minimum*(len(panels)-i)):
             keys.append((i,at))
     keys.append((len(panels),end))
     starts = []
@@ -146,178 +144,251 @@ def panel_starts(panels, cue, words, fps):
             for i,(at,next_at) in enumerate(zip(starts, starts[1:]+[end]))]
 
 
-def make_card(source, bounds, folder, number):
-    """Build a rectangular opaque plate, with a separate soft shadow in its alpha."""
-    import numpy as np
-    from PIL import Image, ImageDraw, ImageFilter
-
-    with Image.open(source) as page:
-        left, top, right, bottom = bounds
-        crop = page.crop((math.floor(left*page.width), math.floor(top*page.height),
-                          math.ceil(right*page.width), math.ceil(bottom*page.height))).convert('RGB')
-    gray = np.asarray(crop.convert('L'))
-    ink = gray < 225
-    rows = np.flatnonzero(ink.mean(axis=1)>.012)
-    columns = np.flatnonzero(ink.mean(axis=0)>.012)
-    if len(rows) and len(columns):
-        # Only trim whitespace connected to the outside of the rectangle.
-        max_x,max_y=round(crop.width*.08),round(crop.height*.08)
-        crop=crop.crop((min(max_x,max(0,columns[0]-2)),min(max_y,max(0,rows[0]-2)),
-                        max(crop.width-max_x,min(crop.width,columns[-1]+3)),
-                        max(crop.height-max_y,min(crop.height,rows[-1]+3))))
-    # Gentle contrast preserves ink tone and the current screentone treatment.
-    rgb = np.asarray(crop)
-    projected_height = min(870, 1560 * crop.height / crop.width)
-    rgb = projected_page(rgb, projected_height)
-    if np.mean(np.ptp(rgb, axis=2) > 22) < .025:
-        lut = np.clip((np.arange(256)-8) * 255 / 241,0,255).astype('uint8')
-        rgb = lut[rgb]
-    art = Image.fromarray(rgb)
-    border = max(1, round(3 * art.height/projected_height))
-    pad = max(border + 4, round(55*art.height/projected_height))
-    silhouette = Image.new('L',(art.width+2*pad,art.height+2*pad))
-    box = (pad,pad,pad+art.width-1,pad+art.height-1)
-    offset = max(2, round(12*art.height/projected_height))
-    draw = ImageDraw.Draw(silhouette)
-    draw.rectangle((box[0]+offset//2,box[1]+offset,box[2]+offset//2,box[3]+offset),fill=66)
-    silhouette = silhouette.filter(ImageFilter.GaussianBlur(max(1, 20*art.height/projected_height)))
-    plate = Image.new('RGBA', silhouette.size, (0,0,0,0))
-    plate.putalpha(silhouette)
-    plate.paste(art,(pad,pad))
-    ImageDraw.Draw(plate).rectangle(box, outline=(17,17,17,255), width=border)
-    path = folder / f'panel-card-{number:04}.png'
-    plate.save(path)
-    return str(path), checksum(path), art.size, pad
+def page_pose(bounds, size, subject=None):
+    left, top, right, bottom = bounds
+    if right <= left or bottom <= top:
+        raise MediaBlocked('A source panel has invalid framing coordinates.')
+    paper_width = 1080 * size[0] / size[1]
+    zoom = min(1690 / (paper_width * (right-left)), 900 / (1080 * (bottom-top)))
+    cx,cy = (left+right)/2, (top+bottom)/2
+    if subject:
+        for axis, center, target, margin in (
+            ('x', cx, (subject[0]+subject[2])/2, (1800/(paper_width*zoom)-(right-left))/2),
+            ('y', cy, (subject[1]+subject[3])/2, (1000/(1080*zoom)-(bottom-top))/2),
+        ):
+            shift = max(-margin, min(margin, (target-center)*.72))
+            if axis=='x':
+                cx += shift
+            else:
+                cy += shift
+    return {'z':zoom, 'x':zoom*paper_width*(.5-cx), 'y':zoom*1080*(.5-cy)}
 
 
-def page_pose(bounds, size):
-    x1,y1,x2,y2=bounds
-    paper_width=1080*size[0]/size[1]
-    zoom=min(1730/(paper_width*(x2-x1)), 970/(1080*(y2-y1)))
-    return {'z':zoom,'x':zoom*paper_width*(.5-(x1+x2)/2),'y':zoom*1080*(.5-(y1+y2)/2)}
+def panel_context(panel):
+    text = panel.get('description','').lower()
+    return bool(re.match(
+        r"(?:close.up of hands holding a (?:letter|document)|another section of the document|"
+        r"top left corner of the document|continuation of the (?:game rules|document)|"
+        r"close.up of a computer screen showing the logo|text on a computer screen)", text))
 
 
-def direct_panels(readings, draft, timing, pages, folder, config):
-    by_page, assignments = source_panels(readings,draft['beats'])
+def group_panels(shots, report):
+    """Hold compatible panels together, so a spoken paragraph can share one view."""
+    groups = []
+    for i,shot in enumerate(shots):
+        group = groups[-1] if groups else []
+        if group and report[group[0]]['beat']==report[i]['beat']:
+            first = shots[group[0]]
+            previous = shots[group[-1]]
+            _,row_top,_,row_bottom = previous['focus_bounds']
+            _,y,_,end = shot['focus_bounds']
+            overlap = min(row_bottom,end)-max(row_top,y)
+            row = overlap >= .68*min(row_bottom-row_top,end-y)
+            tight_timing = first['duration']<=2.8 and shot['duration']<=2.8
+            shared = union(first['focus_bounds'],shot['focus_bounds'])
+            context = first['context'] and shot['context'] and shared[3]-shared[1]<=.52
+            compact = (not first['context'] and not shot['context'] and row and tight_timing
+                       and shared[3]-shared[1]<=.44 and len(group)<3
+                       and not first['action'] and not shot['action'])
+            if context or compact:
+                group.append(i)
+                continue
+        groups.append([i])
+    for group in groups:
+        bounds = shots[group[0]]['focus_bounds']
+        subject = None
+        for i in group:
+            shot = shots[i]
+            bounds = union(bounds,shot['focus_bounds'])
+            if shot['subject']:
+                subject = union(subject,shot['subject']) if subject else shot['subject']
+        for i in group:
+            shot = shots[i]
+            shot['initial'] = page_pose(bounds,shot['page_size'],subject)
+            if len(group)>1:
+                report[i]['layout'] = 'shared page view'
+            report[i]['subject'] = bool(subject)
+
+
+def page_change(previous, current):
+    # A new event gets a clean reveal. Time changes get a brief dissolve.
+    lead = ' '.join(tokens(current['spoken'])[:16])
+    if re.search(r'^(?:later|the next morning|the next day|that evening|hours later)\b', lead):
+        return 'dissolve_short'
+    if re.search(r'\b(?:press|flash|burst|suddenly|sped|speed|racing|chase|lung|smash|clash|attack|grab)\w*\b', lead):
+        return 'cut'
+    if (previous['focus_bounds'][1] >= .48 and current['focus_bounds'][3] <= .57
+            and abs(math.log(current['initial']['z']/previous['initial']['z']))<.45):
+        return 'page_slide_up'
+    return 'paper_wipe_left'
+
+
+def camera_coordinates(pose):
+    zoom = pose['z']
+    return pose['x']/zoom, pose['y']/zoom, math.log(zoom)
+
+
+def camera_pose(coordinates):
+    x,y,log_zoom = coordinates
+    zoom = math.exp(log_zoom)
+    return {'z':zoom,'x':zoom*x,'y':zoom*y}
+
+
+def movement_distance(first, last):
+    x,y,zoom = camera_coordinates(first)
+    end_x,end_y,end_zoom = camera_coordinates(last)
+    scale = math.sqrt(first['z']*last['z'])
+    return (x-end_x)*scale/1920, (y-end_y)*scale/1080, abs(end_zoom-zoom)
+
+
+def motion_limits(shot, following):
+    dx,dy,zoom = movement_distance(shot['initial'],following['initial'])
+    distance = math.hypot(dx,dy)
+    # Cubic easing peaks at 1.5 times the average travel speed.
+    needed = max(1.5*distance/1.65,1.5*zoom/1.22)
+    available = min(2.6,.82*shot['duration'],max(.20,shot['duration']-.36))
+    return needed,available
+
+
+def share_fast_transfers(shots, report):
+    """Widen a rapid transfer to show both nearby panels through one view."""
+    for i,(first,last) in enumerate(zip(shots,shots[1:])):
+        if first['page_id']!=last['page_id'] or first['initial']==last['initial']:
+            continue
+        needed,available = motion_limits(first,last)
+        if needed<=available:
+            continue
+        start,end = i,i+2
+        while start and shots[start-1]['page_id']==first['page_id'] and shots[start-1]['initial']==first['initial']:
+            start -= 1
+        while end<len(shots) and shots[end]['page_id']==last['page_id'] and shots[end]['initial']==last['initial']:
+            end += 1
+        bounds = shots[start]['focus_bounds']
+        for piece in shots[start+1:end]:
+            bounds = union(bounds,piece['focus_bounds'])
+        if bounds[3]-bounds[1]>.76:
+            continue
+        pose = page_pose(bounds,first['page_size'])
+        if pose['z'] < .72*min(first['initial']['z'],last['initial']['z']):
+            continue
+        for j in range(start,end):
+            shots[j]['initial'] = pose
+            report[j]['layout'] = 'shared page view'
+
+
+def through_panels(shots, report):
+    """Keep a steady scale across secondary panels on the same camera path."""
+    passing = set()
+    targets = [camera_coordinates(shot['initial']) for shot in shots]
+    for i in range(1,len(shots)-1):
+        previous,shot,following = shots[i-1:i+2]
+        row = report[i]
+        if (previous['page_id']!=shot['page_id'] or following['page_id']!=shot['page_id'] or
+                row['layout']!='intact page' or shot['action'] or row['sync']=='spoken phrase'):
+            continue
+        left,center,right = targets[i-1:i+2]
+        entry = (center[0]-left[0],center[1]-left[1])
+        exit = (right[0]-center[0],right[1]-center[1])
+        lengths = math.hypot(*entry)*math.hypot(*exit)
+        if not lengths or sum(a*b for a,b in zip(entry,exit)) < .52*lengths:
+            continue
+        # Widen a passing panel to the approach or exit scale. This adds
+        # screen time on both sides of its center even without a stop.
+        zoom = min(center[2]-.07,max(left[2],right[2]))
+        shot['initial'] = camera_pose((center[0],center[1],zoom))
+        passing.add(i)
+        row['layout'] = 'passing panel'
+    return passing
+
+
+def motion_pose(move, phase):
+    """Sample a monotone cubic path with a shared velocity at passing panels."""
+    u = min(1,max(0,phase))
+    first = camera_coordinates(move['from'])
+    last = camera_coordinates(move['to'])
+    entry = move.get('entry_velocity',(0,0,0))
+    exit = move.get('exit_velocity',(0,0,0))
+    blend = u*u*(3-2*u)
+    coordinates = tuple(
+        a+(b-a)*blend+move['duration']*(s*u*(1-u)**2-e*u*u*(1-u))
+        for a,b,s,e in zip(first,last,entry,exit)
+    )
+    return camera_pose(coordinates)
+
+
+def connect_shots(shots, report):
+    passing = through_panels(shots,report)
+    for i, (outgoing, incoming) in enumerate(zip(shots, shots[1:])):
+        if outgoing['page_id'] != incoming['page_id']:
+            transition = page_change(outgoing, incoming)
+            outgoing['transition'] = transition
+            report[i+1]['entry'] = transition
+            continue
+        first, last = outgoing['initial'], incoming['initial']
+        if first == last:
+            report[i+1]['entry'] = 'hold'
+            continue
+        dx,dy,zoom_change = movement_distance(first,last)
+        desired = .64 + 1.15*math.hypot(dx,dy) + .60*zoom_change
+        needed,available = motion_limits(outgoing,incoming)
+        limit = outgoing['duration'] if i in passing else available
+        if needed>limit:
+            report[i+1]['entry'] = 'cut'
+            continue
+        travel = limit if i in passing else min(max(needed,desired),limit)
+        tilt = 0 if i in passing or i+1 in passing else max(-.7,min(.7,dx+.35*abs(dy)))
+        outgoing['moves'].append({'at':outgoing['duration']-travel, 'duration':travel,
+                                  'from':first, 'to':last, 'yaw':tilt})
+        report[i+1]['entry'] = 'glide'
+    for i in passing:
+        arriving,departing = shots[i-1]['moves'],shots[i]['moves']
+        if not arriving or not departing:
+            report[i]['layout'] = 'intact page'
+            continue
+        incoming,outgoing = arriving[0],departing[0]
+        a,b,c = (camera_coordinates(shots[j]['initial']) for j in (i-1,i,i+1))
+        velocity = []
+        for previous,current,following in zip(a,b,c):
+            before = (current-previous)/incoming['duration']
+            after = (following-current)/outgoing['duration']
+            # The smaller slope keeps the cubic in bounds and avoids a
+            # sudden acceleration when the distances on either side differ.
+            velocity.append(math.copysign(min(abs(before),abs(after)),before) if before*after>0 else 0)
+        incoming['exit_velocity'] = outgoing['entry_velocity'] = velocity
+        report[i]['entry'] = 'pass'
+
+
+def direct_panels(readings, draft, timing, pages, config):
+    by_page, assignments = source_panels(readings, draft['beats'])
     cues = {cue['beat_id']:cue for cue in timing['cues']}
-    fps=config['fps']; shots=[]; report=[]; assets={}
+    fps = config['fps']
+    shots, report = [], []
     for beat in draft['beats']:
         page = pages[beat['page_id']]
         reading = by_page[beat['page_id']]
         panels = assignments[beat['id']]
         timings = panel_starts(panels, cues[beat['id']], timing['words'], fps)
-        for panel,(start,end,anchor) in zip(panels,timings):
-            bounds=crop_bounds(panel,reading['evidence']['pages'][0]['panels'],reading.get('subjects',[]))
-            length=(end-start)/fps
-            shot={'page_id':beat['page_id'],'start':start/fps,'end':end/fps,'duration':length,
-                  'moves':[],'targets':[],'cues':[],'transition':'cut'}
-            if bounds:
-                if panel['id'] not in assets:
-                    assets[panel['id']]=make_card(page['path'],bounds,folder,len(assets)+1)
-                path, digest, size, pad=assets[panel['id']]
-                role='reveal' if length<2.8 or any(word in panel.get('description','').lower() for word in ('charging','racing','speeding','clash')) else 'hold'
-                if size[0]/size[1]<.44 and length>=2.25:
-                    role='track'
-                shot.update(source_path=path,source_sha256=digest,card={'size':size,'pad':pad,'role':role})
-                previous = shots[-1] if shots else None
-                if (previous and 'card' in previous and previous['page_id']==shot['page_id'] and length>=1.45
-                        and previous['duration']>=1.15 and 'prior' not in previous['card']
-                        and previous['card']['role']!='track' and role!='track'):
-                    shot['card']['prior']=len(shots)-1
-            else:
-                # Ambiguous spillovers retain the original page, with safe framing.
-                context=rect(panel['region'])
-                for text in panel.get('texts', []):
-                    if text.get('kind')!='metadata':
-                        context=union(context,rect(text['region']))
-                initial=page_pose(context,page['size'])
-                end_pose={**initial,'y':initial['y']+min(17,length*4)}
-                shot.update(source_path=page['path'],source_sha256=page['sha256'],initial=initial,
-                            moves=[{'at':0,'duration':length,'from':initial,'to':end_pose}])
-            shots.append(shot)
-            report.append({'page':shot['page_id'],'panel':panel['id'],'start_frame':start,'end_frame':end,
-                           'beat':beat['id'],'sync':anchor,'layout':'paired' if shot.get('card',{}).get('prior') is not None
-                           else 'card' if bounds else 'page fallback'})
-    if not shots or shots[0]['start']!=0 or any(a['end']!=b['start'] for a,b in zip(shots,shots[1:])):
-        raise MediaBlocked('Panel direction did not cover the narration continuously.')
-    required={p['id'] for panels in assignments.values() for p in panels}
-    shown={row['panel'] for row in report}
-    return {'version':'panel-direction-v1','config':config,'shots':shots,'duration':timing['cues'][-1]['end'],
-            'panel_direction':report}, {'in_frame':len(shown),'known':len(required),'cited_and_context':True}
-
-
-def stamp(canvas, image, x, y, scale):
-    """Composite one premultiplied plate inside its actual screen bounds."""
-    import cv2
-    import numpy as np
-
-    height,width=image.shape[:2]
-    origin_x,origin_y=x-width*scale/2,y-height*scale/2
-    left=max(0,math.floor(origin_x)); top=max(0,math.floor(origin_y))
-    right=min(canvas.shape[1],math.ceil(origin_x+width*scale)); bottom=min(canvas.shape[0],math.ceil(origin_y+height*scale))
-    if right<=left or bottom<=top:
-        return
-    transform=np.array([[scale,0,origin_x-left],[0,scale,origin_y-top]],dtype=np.float32)
-    if image.shape[2]==3:
-        canvas[top:bottom,left:right]=cv2.warpAffine(image,transform,(right-left,bottom-top),
-            flags=cv2.INTER_LINEAR,borderValue=(255,255,255))
-        return
-    warped=cv2.warpAffine(image,transform,(right-left,bottom-top),flags=cv2.INTER_LINEAR)
-    alpha=warped[:,:,3:4].astype(np.uint16)
-    region=canvas[top:bottom,left:right]
-    region[:]=warped[:,:,:3]+((region.astype(np.uint16)*(255-alpha)+127)//255).astype(np.uint8)
-
-
-class PanelCompositor:
-    def __init__(self, plan):
-        self.plan=plan
-        self.asset=lru_cache(maxsize=4)(self.load)
-
-    def load(self, path, digest):
-        import numpy as np
-        from PIL import Image
-
-        if checksum(Path(path))!=digest:
-            raise MediaBlocked('The extracted panel changed before rendering.')
-        with Image.open(path) as image:
-            rgba=np.asarray(image.convert('RGBA')).copy()
-        rgba[:,:,:3]=((rgba[:,:,:3].astype(np.uint16)*rgba[:,:,3:4]+127)//255).astype(np.uint8)
-        on_white = rgba[:,:,:3] + (255-rgba[:,:,3:4])
-        return rgba,on_white
-
-    def frame(self, shot, time):
-        import numpy as np
-
-        cfg=self.plan['config']; width,height=cfg['width'],cfg['height']
-        canvas=np.full((height,width,3),255,dtype=np.uint8)
-        card=shot['card']; elapsed=max(0,time-shot['start']); fraction=min(1,elapsed/shot['duration'])
-        entrance=1-(1-min(1,elapsed/.32))**3
-        scale_unit=height/1080
-
-        def place(piece, x, y, w, h, change, *, foreground=False):
-            cw,ch=piece['card']['size']
-            scale=scale_unit*min(w/cw,h/ch)*change
-            rgba,on_white=self.asset(piece['source_path'],piece['source_sha256'])
-            stamp(canvas,rgba if foreground else on_white,x*width/1920,y*height/1080,scale)
-
-        if 'prior' in card:
-            previous=self.plan['shots'][card['prior']]
-            previous_w,previous_h=previous['card']['size']
-            current_w,current_h=card['size']
-            rear_width=min(800,655*previous_w/previous_h)
-            front_width=min(965,745*current_w/current_h)
-            rear_x=960+(front_width+20)/2
-            front_x=960-(rear_width+20)/2
-            prior_scale=1.002 if previous['card']['role']=='reveal' else 1.044
-            place(previous,978+(rear_x-978)*entrance,528-80*entrance,
-                  1560-760*entrance,870-215*entrance,prior_scale+(1-prior_scale)*entrance+.014*fraction)
-            place(shot, -540+(540+front_x)*entrance+9*fraction,575+7*fraction,965,745,1+.04*fraction,foreground=True)
-        elif card['role']=='track':
-            # Scroll a tall rectangular panel through the frame from top to bottom.
-            # The cards are opaque and the full panel remains in the asset.
-            smooth=fraction*fraction*(3-2*fraction)
-            place(shot,960+9*fraction,725-370*smooth,1560,1370,1)
-        else:
-            drift=1.035-.033*fraction if card['role']=='reveal' else 1+.044*fraction
-            place(shot,960+18*fraction,540-12*fraction,1560,870,drift)
-        return canvas
+        for panel, (start, end, anchor) in zip(panels, timings):
+            bounds = panel_bounds(panel, reading.get('subjects', []))
+            description = panel.get('description','').lower()
+            shots.append({'page_id':beat['page_id'], 'start':start/fps, 'end':end/fps,
+                          'duration':(end-start)/fps, 'moves':[], 'targets':[], 'cues':[],
+                          'transition':'cut', 'source_path':page['path'], 'source_sha256':page['sha256'],
+                          'focus_bounds':bounds, 'page_size':page['size'],
+                          'subject':panel_subject(panel,reading.get('subjects',[])),
+                          'context':panel_context(panel),
+                          'action':bool(re.search(
+                              r'\b(?:press|strik|smash|lung|clash|rush|scream|burst|blinding)\w*\b',
+                              description)),
+                          'spoken':beat.get('text','')})
+            report.append({'page':beat['page_id'], 'panel':panel['id'], 'start_frame':start, 'end_frame':end,
+                           'beat':beat['id'], 'sync':anchor, 'entry':'open', 'layout':'intact page'})
+    if not shots or shots[0]['start'] != 0 or any(a['end'] != b['start'] for a,b in zip(shots, shots[1:])):
+        raise MediaBlocked('Page direction did not cover the narration continuously.')
+    required = {panel['id'] for panels in assignments.values() for panel in panels}
+    shown = {row['panel'] for row in report}
+    group_panels(shots, report)
+    share_fast_transfers(shots, report)
+    connect_shots(shots, report)
+    return {'version':'page-direction-v5', 'config':config, 'shots':shots, 'duration':timing['cues'][-1]['end'],
+            'panel_direction':report}, {'in_frame':len(shown), 'known':len(required), 'cited_and_context':True}

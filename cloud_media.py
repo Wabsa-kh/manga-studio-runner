@@ -401,9 +401,12 @@ def add_editorial_clips(archive, clips, settings, inputs, ffmpeg, ffprobe, *, no
                 still = archive.root/f'{role}-card.png'
                 presentation_card(still,role,title,info['width'],info['height'])
             receipt = inputs[settings[role]]
-            audio = archive.get_output('speech',receipt,archive.root/f'{role}.wav','.wav')
+            from cloud_narration import restore_narration
+
+            audio = archive.root/f'{role}.wav'
+            speech_info = restore_narration(archive,receipt,audio)
             pad = 0.24 if i==0 else 0.10
-            duration = float(receipt['audio_seconds'])+pad+0.20
+            duration = speech_info['audio_seconds']+pad+0.20
             effects = []
             if opening and i==0:
                 effects = ['-vf','fade=t=in:d=0.18:color=white']

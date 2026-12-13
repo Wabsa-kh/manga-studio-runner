@@ -1,4 +1,5 @@
 """Render an accepted current-generation script using verified source and speech receipts."""
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -10,21 +11,25 @@ from animevideo_upscale import ANIME_UPSCALE
 from editorial import recap_tail
 from cloud_media import MediaBlocked, RESERVE, checksum
 from cloud_camera import polish_camera, prefilter_pages
+from cloud_narration import MODEL, VOICE, restore_narration
 
 
-def join_speech(archive, speech, target):
+def join_speech(archive, speech, target, processing=None):
     frames = 0
     wanted = None
-    with wave.open(str(target), "wb") as output:
+    with ExitStack() as stack:
         for receipt in speech:
-            if receipt.get("voice") != "Charon" or receipt.get("model") != "gemini-3.8-flash-tts":
+            if receipt.get("voice") != VOICE or receipt.get("model") != MODEL:
                 raise MediaBlocked("Speech chunks must share one narrator model and voice.")
             clip = target.with_name("chunk.wav")
-            archive.get_output("speech", receipt, clip, ".wav")
+            stats = restore_narration(archive, receipt, clip)
+            if processing is not None:
+                processing.append(stats)
             with wave.open(str(clip), "rb") as segment:
                 params = (segment.getnchannels(), segment.getsampwidth(), segment.getframerate())
                 if wanted is None:
                     wanted = params
+                    output = stack.enter_context(wave.open(str(target), "wb"))
                     output.setnchannels(params[0])
                     output.setsampwidth(params[1])
                     output.setframerate(params[2])
@@ -102,14 +107,13 @@ def subject_layouts(readings, index):
     return layouts
 
 
-def speech_timing(archive, audio, draft, transcribe):
+def speech_timing(archive, audio, draft, transcribe, *, require_words=False):
     from manga_bot.core import digest
 
     names = list(dict.fromkeys(entity["name"] for entity in draft["entities"] if entity["name"]))
     beats = draft["beats"]
     signature = digest({"audio": checksum(audio), "beats": beats, "names": names, "version": 2})
-    if len(beats) == 1:
-        # There is no internal camera boundary to infer from speech recognition.
+    if len(beats) == 1 and not require_words:
         with wave.open(str(audio), "rb") as clip:
             duration = clip.getnframes() / clip.getframerate()
         if duration <= 0:
@@ -184,7 +188,8 @@ def render_written(archive, task, body, progress):
     archive.output_drive(2*RESERVE)
     start = time.monotonic()
     audio = archive.root / "voice.wav"
-    seconds = join_speech(archive, speech, audio)
+    processing = []
+    seconds = join_speech(archive, speech, audio, processing)
     readings = [inputs[key] for key in body["readings"] if "evidence" in inputs[key]]
     _, index = ledger([{"reading": row["evidence"]} for row in readings])
     needed = {beat["page_id"] for beat in draft["beats"]}
@@ -220,20 +225,23 @@ def render_written(archive, task, body, progress):
         raise MediaBlocked("Accepted script includes a page without a valid source.")
     inputs_ready = time.monotonic()
     progress(35)
-    timing = speech_timing(archive, audio, draft, transcribe)
+    directed = os.environ.get('STUDIO_PANEL_DIRECTION','1')=='1'
+    word_cues = directed and any(
+        row["page_id"] in needed and len(row["evidence"]["pages"][0]["panels"])>1 for row in readings)
+    timing = speech_timing(archive, audio, draft, transcribe, require_words=word_cues)
     settings = {"width": 1920, "height": 1080, "fps": 30, "crf": 17,
                    "drift": 0.0015, "zoom_drift": 0.001, "yaw_degrees": 0.28,
                    "move_seconds": 0.46, "minimum_hold": 1.45, "zoom_relax":0.92,
                    "transitions": ["wipe_right", "dissolve", "wipe_left"]}
-    if os.environ.get('STUDIO_PANEL_DIRECTION','1')=='1':
+    if directed:
         from cloud_panel_direction import direct_panels
         settings.update(drift=0,zoom_drift=0,yaw_degrees=0,motion_blur=0)
-        camera, coverage = direct_panels(readings,draft,timing,pages,archive.root,policy(settings))
-        coverage.update(rectangle_cards=sum('card' in shot for shot in camera['shots']),
-                        page_fallbacks=sum('card' not in shot for shot in camera['shots']),
+        camera, coverage = direct_panels(readings,draft,timing,pages,policy(settings))
+        coverage.update(intact_pages=len(pages),
+                        connected_moves=sum(row['entry']=='glide' for row in camera['panel_direction']),
+                        passing_panels=sum(row['entry']=='pass' for row in camera['panel_direction']),
                         word_anchors=sum(row['sync']=='spoken phrase' for row in camera['panel_direction']))
-        fallback = {'config':camera['config'],'shots':[shot for shot in camera['shots'] if 'card' not in shot]}
-        prefilter_pages(fallback, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
+        prefilter_pages(camera, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
     else:
         layouts = subject_layouts(readings,index)
         focus = match_focus_phrases(draft["beats"], timing, index, layouts)
@@ -262,6 +270,8 @@ def render_written(archive, task, body, progress):
         "text_sha256": draft["text_sha256"], "boundary": draft["boundary"], "chapters": draft["chapters"],
         "panel_coverage": coverage, "timings_seconds": timings, "encoder": rendered["encoder"],
         "alignment_cache": timing.get('signature'),
+        "narration": {"words":len(draft["text"].split()),
+                      "effective_wpm":round(len(draft["text"].split())*60/seconds,1),"clips":processing},
         "encoder_check": rendered["encoder_check"], "camera_backend": rendered["camera_backend"],
         "camera_check": rendered["camera_check"],
         "upscale_model": body.get("upscale_model"),

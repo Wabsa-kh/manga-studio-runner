@@ -79,8 +79,11 @@ class NvencSubprocess:
 
 
 def render(data, audio, target):
+    from bisect import bisect_right
+    import math
+
     from manga_bot import render_v11
-    from cloud_panel_direction import PanelCompositor
+    from cloud_panel_direction import motion_pose
     import numpy as np
 
     base_frames = render_v11.Frames
@@ -88,14 +91,67 @@ def render(data, audio, target):
     class DirectedFrames(base_frames):
         def __init__(self, plan):
             super().__init__(plan)
-            self.panels = PanelCompositor(plan) if plan.get('panel_direction') else None
+            self.shot_starts = [shot['start'] for shot in plan['shots']]
+            self.page_direction = plan.get('version') == 'page-direction-v5'
+            self.held_frames = {}
+
+        def image(self, shot, elapsed):
+            if not self.page_direction:
+                return super().image(shot, elapsed)
+            pose = shot['initial']
+            yaw = 0
+            move = next(iter(shot['moves']),None)
+            hold = not move or elapsed <= move['at']
+            if hold:
+                key = (shot['source_path'],*pose.values())
+                if key in self.held_frames:
+                    return self.held_frames[key]
+            else:
+                phase = min(1,(elapsed-move['at'])/move['duration'])
+                pose = motion_pose(move,phase)
+                yaw = move['yaw'] * math.sin(math.pi*phase)**2
+            source, paper = self.source(shot)
+            width, height = self.cfg['width'], self.cfg['height']
+            projection = render_v11.matrix((source.shape[1],source.shape[0]),pose,width,height,yaw)
+            frame = self.cv.warpPerspective(source,projection,(width,height),flags=self.cv.INTER_CUBIC,
+                borderMode=self.cv.BORDER_CONSTANT,borderValue=tuple(int(value) for value in paper))
+            if hold:
+                self.held_frames[key] = frame
+                if len(self.held_frames)>2:
+                    del self.held_frames[next(iter(self.held_frames))]
+            return frame
+
+        def page_frame(self, shot, following, moment):
+            front = self.image(shot, moment-shot['start'])
+            mode = shot['transition']
+            span = min(1.20 if mode=='page_slide_up' else .82, shot['duration']*.65)
+            remaining = shot['end']-moment
+            if following is None or mode=='cut' or remaining>=span:
+                return front
+            back = self.image(following, 0)
+            phase = min(1,max(0,1-remaining/span))
+            progress = phase*phase*(3-2*phase)
+            if mode=='dissolve_short':
+                return self.cv.addWeighted(front,1-progress,back,progress,0)
+            height, width = front.shape[:2]
+            if mode=='page_slide_up':
+                offset = round(height*progress)
+                return np.concatenate((front[offset:],back[:offset]),axis=0)
+            # A right-to-left paper edge follows the direction of reading.
+            edge = width+11-(width+22)*progress
+            mask = np.clip((np.arange(width)-edge)/22+.5,0,1)[None,:,None].astype(np.float32)
+            return (front*(1-mask)+back*mask).astype(np.uint8)
 
         def frame(self, moment):
             shots = self.data['shots']
-            index = next((i for i,shot in enumerate(shots) if shot['start']<=moment<shot['end']),len(shots)-1)
+            index = max(0,bisect_right(self.shot_starts,moment)-1)
             shot = shots[index]
-            if self.panels and 'card' in shot:
-                return self.panels.frame(shot,moment)
+            if self.page_direction:
+                following = shots[index+1] if index+1<len(shots) else None
+                frame = self.page_frame(shot, following, moment)
+                active = {shot['source_path'], following['source_path'] if following else shot['source_path']}
+                self.cache = {path:value for path,value in self.cache.items() if path in active}
+                return frame
             mode = shot['transition']
             span = min(self.cfg['transition_seconds'],shot['duration']/5)
             remaining = shot['end']-moment
@@ -136,13 +192,10 @@ def render_with_hardware(data, audio, target, render_v11):
     if os.environ.get("STUDIO_RENDER_GPU")=="T4":
         from cloud_camera_cuda import verify_camera
 
-        # Layer compositing uses clipped screen regions. CUDA still encodes
-        # the verified frame stream when its quality test passes.
-        if not data.get('panel_direction'):
-            try:
-                camera, camera_check = verify_camera(render_v11, data)
-            except Exception as error:
-                camera_check = {"passed": False, "reason": f"CUDA setup or frame check failed ({type(error).__name__})"}
+        try:
+            camera, camera_check = verify_camera(render_v11, data)
+        except Exception as error:
+            camera_check = {"passed": False, "reason": f"CUDA setup or frame check failed ({type(error).__name__})"}
         try:
             with TemporaryDirectory(prefix="encoder-check-", dir=Path(target).parent) as temp:
                 encoder_check = test_encoder(render_v11, data, Path(temp))
