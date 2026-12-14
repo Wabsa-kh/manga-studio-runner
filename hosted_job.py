@@ -25,7 +25,7 @@ from desktop_backup import HEADER, decrypt
 from desktop_projects import assign_projects
 from drive_errors import transient_drive_error
 from cloud_colab import RENDER_KINDS, RENDER_UNAVAILABLE
-from cloud_keys import KEY_SWEEP_EXHAUSTED
+from cloud_keys import KEY_SWEEP_EXHAUSTED, READER_COOLDOWN, reader_retry_delay
 from cloud_media import MediaBlocked
 from hosted_resources import apply_upscale_mode, balance_upscale_queue, configured_slots, place_intake
 
@@ -481,6 +481,9 @@ def hosted(minutes):
         server=subprocess.Popen(["node","desktop_server.mjs"],cwd=ROOT,env=env)
         children={}
         attempted={}
+        reader_restarts={}
+        reader_retry_at={}
+        observed_exits={}
         suspended_groups=set()
         failed_render_profiles=set()
         worker_profiles={}
@@ -549,6 +552,17 @@ def hosted(minutes):
                         slot=worker_profiles.pop(group)
                         failed_render_profiles.add(slot)
                         print(f"Colab slot {slot} could not render. Keeping the clip queued and trying other slots.",flush=True)
+                    if status==READER_COOLDOWN and observed_exits.get(group) is not process:
+                        observed_exits[group]=process
+                        sweeps=reader_restarts.get(group,0)+1
+                        reader_restarts[group]=sweeps
+                        delay=reader_retry_delay(sweeps,group)
+                        if delay is None:
+                            suspended_groups.add(group)
+                            print(f"Stage {group} still blocked after cooldown retries; keeping its work.",flush=True)
+                        else:
+                            reader_retry_at[group]=now+delay
+                            print(f"Stage {group} hit a temporary reader hold; will recheck in {delay}s.",flush=True)
                     if status==KEY_SWEEP_EXHAUSTED and group not in suspended_groups:
                         suspended_groups.add(group)
                         print(f"Stage {group} exhausted its eligible keys; keeping its work for the next run.",flush=True)
@@ -571,7 +585,7 @@ def hosted(minutes):
                 assembly_ready = any(row["kind"] in groups["assembly"] for row in ready)
                 publish_ready = any(row["kind"]=="publish_private" for row in ready)
                 for group,kinds in groups.items():
-                    if group in suspended_groups:
+                    if group in suspended_groups or now<reader_retry_at.get(group,0):
                         continue
                     process=children.get(group)
                     if process and process.poll() is None:
@@ -620,7 +634,9 @@ def hosted(minutes):
                         print("Started stage",group,f"on Colab slot {runtime_slot}" if runtime_slot else "",flush=True)
                         attempted[group]=now
                         busy=True
-                if ready or busy:
+                waiting_reader=any(group not in suspended_groups and now<until<stop_at-180
+                                   for group,until in reader_retry_at.items())
+                if ready or busy or waiting_reader:
                     last_progress=now
                 if not ready and not busy and (not last_progress or now-last_progress>75):
                     if not pending_soon(queue,min(stop_at-180,now+600),suspended):

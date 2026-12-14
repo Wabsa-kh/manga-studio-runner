@@ -15,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
-from cloud_keys import KEY_SWEEP_EXHAUSTED, candidates, independent_google_keys, retry_after
+from cloud_keys import KEY_SWEEP_EXHAUSTED, READER_COOLDOWN, candidates, independent_google_keys, retry_after
 from drive_errors import transient_drive_error
 
 BASE=os.environ["STUDIO_URL"].rstrip("/")
@@ -228,8 +228,8 @@ def read_page(task,body,credentials):
                            "drive_slot":body.get("drive_slot",1),"archive":body.get("archive","legacy"),
                            "page_kind":kind,"story":story,"evidence":evidence,"warnings":warnings,
                            "subjects":subjects},0
-    if transient:return "deferred",{"reason":"The eligible reader keys could not complete the request.", "key_sweep_exhausted":True},180
-    if local_wait:return "deferred",{"reason":"The reader keys are on cooldown or have reached their request budgets.", "key_sweep_exhausted":True},180
+    if transient:return "deferred",{"reason":"Gemini returned temporary rate limits or service errors; reader will retry after cooldown.", "reader_cooldown":True},180
+    if local_wait:return "deferred",{"reason":"Reader reservations are temporarily blocked by cooldowns or request budgets.", "reader_cooldown":True},180
     if validation_rejected:return "review",{"reason":"Reader candidates failed evidence validation."},0
     return "deferred",{"reason":"No configured Gemini reader key could authorize the request.", "key_sweep_exhausted":True},900
 
@@ -549,6 +549,8 @@ def main():
         finally:
             stopped.set()
             pulse.join()
+        if committed and outcome=="deferred" and result.get("reader_cooldown"):
+            return READER_COOLDOWN
         if committed and outcome=="deferred" and result.get("key_sweep_exhausted"):
             return KEY_SWEEP_EXHAUSTED
         if committed and outcome=="deferred" and result.get("rotate_colab") and task["kind"] in (

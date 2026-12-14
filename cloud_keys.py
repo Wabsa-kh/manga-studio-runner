@@ -3,6 +3,16 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 KEY_SWEEP_EXHAUSTED = 75
+READER_COOLDOWN = 76
+READER_RETRY_DELAYS = (180, 300, 600)
+
+
+def reader_retry_delay(sweep_count, group):
+    """Return bounded, staggered waits for reader workers sharing the key pool."""
+    if not 1 <= sweep_count <= len(READER_RETRY_DELAYS):
+        return None
+    _, _, number = group.partition("-")
+    return READER_RETRY_DELAYS[sweep_count - 1] + (int(number)-1 if number else 0)*25
 
 
 def independent_google_keys(credentials):
