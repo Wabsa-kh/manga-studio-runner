@@ -25,6 +25,21 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(payload(text)["input"][0]["content"][0]["text"],f"{LEAD_IN}\n\n{text}")
         self.assertEqual(pace_factor(208),1.0)
 
+    def test_speech_lead_in_recovers_real_recognition_variants(self):
+        from cloud_narration import LEAD_IN, boundary
+
+        def spoken(words):
+            return [{"word":word,"start":i*.3,"end":i*.3+.2} for i,word in enumerate(words.split())]
+
+        text = "Vicius cried and claimed that this was the curse of the hero."
+        recognized = text.replace("Vicius", "Vicious")
+        self.assertAlmostEqual(boundary(text,spoken(f"{LEAD_IN} {recognized}")),4.415)
+        short_lead = LEAD_IN.split(".",1)[0]+"."
+        text = "A massive bull-like creature loomed over a young man in a school uniform."
+        self.assertAlmostEqual(boundary(text,spoken(f"{short_lead} {text.replace('bull-like','bull -like')}")),2.315)
+        with self.assertRaises(ValueError):
+            boundary(text,spoken(f"{LEAD_IN} creature loomed over a young man in a school uniform."))
+
     def test_passing_panel_matches_camera_velocity_at_the_spoken_boundary(self):
         from cloud_panel_direction import camera_coordinates, connect_shots, motion_pose
 
@@ -701,11 +716,14 @@ class StoreTests(unittest.TestCase):
                      ("writer-source","write_unit",{},"review",{"reason":"Writer source could not be hash-verified.","page":"page-35"}),
                      ("render-transfer","render_written",{},"review",{"reason":"Drive operation copyto failed: transfer or verification error."}),
                      ("render-timeout","render_written",{},"review",{"reason":"Drive operation copyto timed out."}),
-                     ("part-two","assemble_written",{},"review",{"reason":"Destination Drive has insufficient room including the 1 GiB reserve."})]
+                     ("part-two","assemble_written",{},"review",{"reason":"Destination Drive has insufficient room including the 1 GiB reserve."}),
+                     ("saved-speech","tts",{},"done",{"speech_profile":"charon-lead-in-v1"}),
+                     ("render-speech","render_written",{},"review",{"reason":"Saved speech needs local lead-in verification before it can be used."})]
             db.executemany("INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)",
                            ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in records))
             db.execute("INSERT INTO project_task VALUES('project','part')")
-        self.assertEqual(recover_known_holds(path),5)
+            db.execute("INSERT INTO dependency VALUES('render-speech','saved-speech')")
+        self.assertEqual(recover_known_holds(path),6)
         self.assertEqual(recover_known_holds(path),0)
         self.assertEqual(queue_private_exports(path),1)
         self.assertEqual(queue_private_exports(path),0)

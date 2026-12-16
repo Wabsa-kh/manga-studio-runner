@@ -47,25 +47,48 @@ def boundary(text, words):
         return re.sub(r"[^a-z0-9]", "", word.lower())
 
     prefix = [normalized(w) for w in LEAD_IN.split()]
-    script = [normalized(w) for w in text.split()[:18]]
+    script = [token for word in text.split()[:18] if (token := normalized(word))]
     spoken = [(normalized(row["word"]),row) for row in words if normalized(row["word"])][:len(prefix)+len(script)+4]
     if not script:
         raise ValueError("Speech script is empty.")
-    match = SequenceMatcher(None,prefix+script,[word for word,_ in spoken],autojunk=False)
-    indices = {i+offset:j+offset for i,j,count in match.get_matching_blocks() for offset in range(count)}
-    if not all(i in indices for i in (len(prefix)-2,len(prefix)-1,len(prefix))):
-        raise ValueError("Could not verify the narration opening and lead-in boundary.")
-    at = indices[len(prefix)]
-    if (at!=indices[len(prefix)-1]+1 or match.ratio()<.68 or
-            sum(i in indices for i in range(len(prefix),len(prefix)+min(8,len(script))))<min(6,len(script))):
-        raise ValueError("The narration opening was ambiguous.")
-    previous_end = float(spoken[at-1][1]["end"])
-    start = float(spoken[at][1]["start"])
-    if not 1 < previous_end <= start < 15:
-        raise ValueError("No clean separation between the lead-in and narration.")
-    # Word onset timestamps may be late on a short initial word. Keep a
-    # little of the inter-sentence pause when the recognizer finds one.
-    return min(start,max(previous_end+.015,start-.25))
+    observed = [word for word,_ in spoken]
+    # Gemini sometimes omits the second warm-up sentence. Accept either complete
+    # sentence boundary only when the following narration independently matches.
+    first_sentence = len(LEAD_IN.split(".",1)[0].split())
+    for lead in (prefix,prefix[:first_sentence]):
+        matcher = SequenceMatcher(None,lead+script,observed,autojunk=False)
+        matches = {i+offset:j+offset for i,j,count in matcher.get_matching_blocks() for offset in range(count)}
+        tail = [matches[i] for i in range(len(lead)-5,len(lead)) if i in matches]
+        if (len(tail)<3 or len(lead)-1 not in matches or
+                sum(i in matches for i in range(len(lead)))<len(lead)-2):
+            continue
+        if len(lead)<len(prefix) and any(i not in matches for i in range(len(lead))):
+            continue
+        at = tail[-1]+1
+        if at>=len(observed):
+            continue
+        # Names often have a different spelling in the recognizer. Keep the
+        # actual first spoken word when its spelling is close and the remaining
+        # opening independently confirms that this is the correct sentence.
+        first = script[0]
+        seen = observed[at]
+        first_matches = first==seen or (min(len(first),len(seen))>=4 and
+            SequenceMatcher(None,first,seen,autojunk=False).ratio()>=.75)
+        if not first_matches:
+            continue
+        aligned = SequenceMatcher(None,script,observed[at:at+len(script)+4],autojunk=False)
+        opening = {i+offset:j+offset for i,j,count in aligned.get_matching_blocks() for offset in range(count)}
+        needed = min(8,len(script))
+        if (1+sum(i in opening for i in range(1,needed))<min(6,needed) or
+                (first!=seen and len(script)>1 and opening.get(1)!=1)):
+            continue
+        previous_end = float(spoken[at-1][1]["end"])
+        start = float(spoken[at][1]["start"])
+        if not 1 < previous_end <= start < 15:
+            continue
+        # Retain a little of the natural pause before the first narrated word.
+        return min(start,max(previous_end+.015,start-.25))
+    raise ValueError("Could not verify the narration opening and lead-in boundary.")
 
 
 @lru_cache(maxsize=2)
@@ -136,7 +159,9 @@ def restore_narration(archive, receipt, target):
     try:
         text = receipt["speech_text"]
         return finish_clip(raw,target,text,opening_boundary(raw,text))
-    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, wave.Error) as error:
-        raise MediaBlocked("Saved speech needs local lead-in verification before it can be used.") from error
+    except ValueError as error:
+        raise MediaBlocked(f"Saved speech verification: {error}") from error
+    except (RuntimeError, OSError, subprocess.SubprocessError, wave.Error) as error:
+        raise MediaBlocked(f"Saved speech processing failed: {type(error).__name__}.") from error
     finally:
         raw.unlink(missing_ok=True)

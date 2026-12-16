@@ -45,6 +45,18 @@ def upgrade_unstarted_upscaling(queue):
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
+        speech = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
+          updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
+          WHERE state='review' AND kind='render_written'
+          AND json_extract(result,'$.reason')='Saved speech needs local lead-in verification before it can be used.'
+          AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='speech_lead_in_recovery_v2')
+          AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
+          AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+             WHERE p.task_id=task.id AND c.value IN ('paused','archived'))
+          AND EXISTS(SELECT 1 FROM dependency d JOIN task t ON t.id=d.prerequisite
+              WHERE d.task_id=task.id AND t.kind='tts' AND t.state='done')
+          RETURNING id""").fetchall()
+        db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'speech_lead_in_recovery_v2',unixepoch(),'{}')",speech)
         short_alignment = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
           updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
           WHERE state='review' AND kind='render_written'
@@ -100,7 +112,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment
+    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+len(speech)
 
 
 def parallel_writer_context(queue):
