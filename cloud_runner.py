@@ -341,8 +341,8 @@ def transcribe_audio(task,body,credentials):
 
 def synthesize(task,body,credentials):
     import wave
-    from cloud_media import Archive, MediaBlocked, RESERVE, StorageHold
-    from cloud_narration import ENDPOINT, MODEL, PROFILE, VOICE, payload, write_response
+    from cloud_media import Archive, MediaBlocked, MediaNotFound, DriveTransient, RESERVE, StorageHold
+    from cloud_narration import ENDPOINT, MODEL, READY_PROFILE, DIRECT_RETRY, VOICE, payload, write_response, prepare_narration
     text=body["text"]
     route=dict(provider="google",id=MODEL,rpm=2,rpd=9)
     with tempfile.TemporaryDirectory(prefix="studio-tts-") as temporary:
@@ -352,6 +352,35 @@ def synthesize(task,body,credentials):
             archive.output_drive(RESERVE+128*1024**2)
         except StorageHold as error:
             return "deferred",{"reason":str(error)},3600
+        raw_audio=folder/"raw.wav"
+        audio=folder/"narration.wav"
+        def commit_audio(stats):
+            try:
+                artifact=archive.put_video(audio,"speech")
+            except MediaBlocked as exc:
+                return "review",{"reason":"Speech prepared but the archive could not be committed: "+str(exc)},0
+            return "done",{**artifact,"model":MODEL,"voice":VOICE,"audio_seconds":stats["audio_seconds"],
+                           "speech_profile":READY_PROFILE,"speech_processing":stats,"speech_text":" ".join(text.split())},0
+
+        direct=bool(body.get("direct_speech"))
+        saved=body.get("repair_speech")
+        if saved and not direct:
+            try:
+                archive.get_output("speech",saved,raw_audio,".wav")
+            except DriveTransient as error:
+                return "deferred",{"reason":str(error)},180
+            except MediaBlocked as error:
+                if isinstance(error,MediaNotFound) or str(error)=="Media checksum mismatch.":
+                    return "deferred",{"reason":DIRECT_RETRY},60
+                return "deferred",{"reason":"Saved speech could not be retrieved: "+str(error)},300
+            try:
+                stats=prepare_narration(raw_audio,audio,text,warm=True)
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, wave.Error, EOFError):
+                # Preserve the old receipt. The next request has no literal warm-up
+                # to trim and uses the very same narrator and pace instructions.
+                return "deferred",{"reason":DIRECT_RETRY},60
+            return commit_audio(stats)
+
         held=set()
         for row in candidates(credentials,route,cloud):
             if row["quota_group"] in held:continue
@@ -361,7 +390,7 @@ def synthesize(task,body,credentials):
             start=time.monotonic()
             try:
                 response=requests.post(ENDPOINT,headers={"x-goog-api-key":row["api_key"]},
-                    json=payload(text),timeout=(15,380),allow_redirects=False)
+                    json=payload(text,warm=not direct),timeout=(15,380),allow_redirects=False)
             except requests.RequestException:
                 cloud("/worker/settle",{**receipt,"status":"unknown","elapsed_ms":round((time.monotonic()-start)*1000)})
                 return "review",{"reason":"Speech request acceptance is unknown. One retry is eligible after cooldown."},0
@@ -377,18 +406,16 @@ def synthesize(task,body,credentials):
             counts=result.get("usage",{})
             cloud("/worker/settle",{**receipt,"status":"200","elapsed_ms":elapsed,
                     "input_tokens":counts.get("total_input_tokens"),"output_tokens":counts.get("total_output_tokens")})
-            audio=folder/"narration.wav"
             try:
-                write_response(result,audio)
-                with wave.open(str(audio),"rb") as wav:
-                    seconds=wav.getnframes()/wav.getframerate()
-            except (ValueError, wave.Error, EOFError):
-                return "review",{"reason":"The speech provider returned invalid WAV audio."},0
-            try:artifact=archive.put_video(audio,"speech")
-            except MediaBlocked as exc:
-                return "review",{"reason":"Speech generated but the archive could not be committed: "+str(exc)},0
-            return "done",{**artifact,"model":MODEL,"voice":VOICE,"audio_seconds":round(seconds,3),
-                           "speech_profile":PROFILE,"speech_text":" ".join(text.split())},0
+                write_response(result,raw_audio)
+                stats=prepare_narration(raw_audio,audio,text,warm=not direct)
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, wave.Error, EOFError):
+                if not direct:
+                    return "deferred",{"reason":DIRECT_RETRY},60
+                if int(body.get("direct_validation_retries",0))<2:
+                    return "deferred",{"reason":"Direct Charon speech failed audio validation; retrying."},180
+                return "review",{"reason":"Direct Charon speech failed audio validation after three attempts."},0
+            return commit_audio(stats)
     return "deferred",{"reason":"All Gemini speech keys failed or are on cooldown.", "key_sweep_exhausted":True},180
 
 def check_profiles(credentials):

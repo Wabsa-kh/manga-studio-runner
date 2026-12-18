@@ -788,6 +788,15 @@ async function handle(req,env,ctx) {
     }
    }
   }
+  if(d.state==="deferred" && d.result?.reason==="Narration warm-up could not be verified; retrying with direct Charon speech.") {
+   statements.push(db.prepare(`UPDATE task SET payload=json_set(payload,'$.direct_speech',json('true'))
+      WHERE id=? AND lease=? AND state='running' AND expires>? AND kind='tts'`).bind(d.id,d.lease,t));
+  }
+  if(d.state==="deferred" && d.result?.reason==="Direct Charon speech failed audio validation; retrying.") {
+   statements.push(db.prepare(`UPDATE task SET payload=json_set(payload,'$.direct_validation_retries',
+       coalesce(json_extract(payload,'$.direct_validation_retries'),0)+1)
+      WHERE id=? AND lease=? AND state='running' AND expires>? AND kind='tts'`).bind(d.id,d.lease,t));
+  }
   statements.push(db.prepare(`INSERT INTO event(task_id,action,at,detail)
     SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM task WHERE id=? AND lease=? AND state='running' AND expires>?)`)
    .bind(d.id,d.state,t,d.result?.reason?compact({reason:d.result.reason}):"{}",d.id,d.lease,t));

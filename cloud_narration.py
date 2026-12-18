@@ -20,6 +20,8 @@ STYLE = (
 )
 TARGET_WPM = 207
 PROFILE = "charon-lead-in-v1"
+READY_PROFILE = "charon-prepared-v2"
+DIRECT_RETRY = "Narration warm-up could not be verified; retrying with direct Charon speech."
 
 
 def payload(text, warm=True):
@@ -143,22 +145,28 @@ def finish_clip(raw, target, text, trim):
             "before_wpm":round(natural,1),"effective_wpm":round(words*60/final,1),"tempo_factor":round(tempo,4)}
 
 
+def prepare_narration(raw, target, text, *, warm):
+    """Validate and normalize speech before a render can depend on it."""
+    trim = opening_boundary(raw,text) if warm else 0
+    return finish_clip(raw,target,text,trim)
+
+
 def restore_narration(archive, receipt, target):
     from cloud_media import MediaBlocked
 
     profile = receipt.get("speech_profile")
-    if not profile:
+    if not profile or profile==READY_PROFILE:
         archive.get_output("speech",receipt,target,".wav")
         with wave.open(str(target),"rb") as clip:
             seconds = clip.getnframes()/clip.getframerate()
-        return {"audio_seconds":seconds}
+        return {**receipt.get("speech_processing", {}), "audio_seconds":seconds}
     if profile!=PROFILE:
         raise MediaBlocked("Unrecognized narration processing profile.")
     raw = target.with_suffix(".raw.wav")
     archive.get_output("speech",receipt,raw,".wav")
     try:
         text = receipt["speech_text"]
-        return finish_clip(raw,target,text,opening_boundary(raw,text))
+        return prepare_narration(raw,target,text,warm=True)
     except ValueError as error:
         raise MediaBlocked(f"Saved speech verification: {error}") from error
     except (RuntimeError, OSError, subprocess.SubprocessError, wave.Error) as error:

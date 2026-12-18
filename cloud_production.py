@@ -42,21 +42,76 @@ def upgrade_unstarted_upscaling(queue):
         return upgraded
 
 
+def recover_speech_holds(db):
+    """Move legacy speech verification out of rendering and into resumable TTS work."""
+    from cloud_narration import PROFILE
+
+    consumers = db.execute("""SELECT id,state FROM task WHERE kind IN ('render_written','assemble_written')
+       AND (state='queued' OR (state='review' AND (
+         json_extract(result,'$.reason')='Saved speech needs local lead-in verification before it can be used.'
+         OR json_extract(result,'$.reason') LIKE 'Saved speech verification:%'
+         OR json_extract(result,'$.reason') LIKE 'Saved speech processing failed:%'
+         OR json_extract(result,'$.reason')='Media validation: Speech alignment failed after two local models')))
+       AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind,'stage:tts') AND value='1')
+       AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+          WHERE p.task_id=task.id AND c.value IN ('paused','archived'))""").fetchall()
+    recovered = 0
+    for consumer,state in consumers:
+        speech = db.execute("""SELECT t.id,t.payload,t.result FROM dependency d JOIN task t ON t.id=d.prerequisite
+             WHERE d.task_id=? AND t.kind='tts' AND t.state='done'
+             AND json_extract(t.result,'$.speech_profile')=?""",(consumer,PROFILE)).fetchall()
+        # Never replace an audio receipt already handed to an active renderer.
+        if any(db.execute("""SELECT 1 FROM dependency d JOIN task t ON t.id=d.task_id
+                   WHERE d.prerequisite=? AND t.state='running' LIMIT 1""",(key,)).fetchone()
+               for key,_,_ in speech):
+            continue
+        for key,raw,result in speech:
+            body = json.loads(raw)
+            receipt = json.loads(result)
+            # The raw archive remains available through retries and is still
+            # owned by the original task in the media ledger.
+            body['repair_speech'] = receipt
+            db.execute("""UPDATE task SET state='queued',payload=?,attempts=0,due=unixepoch(),
+                updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",
+                (json.dumps(body),key))
+            db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'prepare_saved_speech',unixepoch(),'{}')",(key,))
+            recovered += 1
+        if state=='review' and (speech or not db.execute("""SELECT 1 FROM event
+                WHERE task_id=? AND action='speech_preparation_recovery_v3'""",(consumer,)).fetchone()):
+            db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),
+                progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(consumer,))
+            db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'speech_preparation_recovery_v3',unixepoch(),'{}')",(consumer,))
+            recovered += 1
+    alignment = db.execute("""SELECT id FROM task WHERE kind='render_written' AND state='review'
+       AND json_extract(result,'$.reason')='Media validation: Speech alignment failed after independent transcription'
+       AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='alignment_speech_recovery_v1')
+       AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind,'stage:tts') AND value='1')
+       AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+           WHERE p.task_id=task.id AND c.value IN ('paused','archived'))""").fetchall()
+    for (consumer,) in alignment:
+        speech = db.execute("""SELECT t.id,t.payload,t.result FROM dependency d JOIN task t ON t.id=d.prerequisite
+            WHERE d.task_id=? AND t.kind='tts' AND t.state='done'""",(consumer,)).fetchall()
+        if not speech or any(db.execute("""SELECT 1 FROM dependency d JOIN task t ON t.id=d.task_id
+                   WHERE d.prerequisite=? AND t.state='running' LIMIT 1""",(key,)).fetchone()
+               for key,_,_ in speech):
+            continue
+        for key,raw,result in speech:
+            body = json.loads(raw)
+            body.update(direct_speech=True,repair_speech=json.loads(result))
+            db.execute("""UPDATE task SET state='queued',payload=?,attempts=0,due=unixepoch(),updated=unixepoch(),
+                  progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(json.dumps(body),key))
+            recovered += 1
+        db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),
+             progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(consumer,))
+        db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'alignment_speech_recovery_v1',unixepoch(),'{}')",(consumer,))
+        recovered += 1
+    return recovered
+
+
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
-        speech = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
-          updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
-          WHERE state='review' AND kind='render_written'
-          AND json_extract(result,'$.reason')='Saved speech needs local lead-in verification before it can be used.'
-          AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='speech_lead_in_recovery_v2')
-          AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
-          AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
-             WHERE p.task_id=task.id AND c.value IN ('paused','archived'))
-          AND EXISTS(SELECT 1 FROM dependency d JOIN task t ON t.id=d.prerequisite
-              WHERE d.task_id=task.id AND t.kind='tts' AND t.state='done')
-          RETURNING id""").fetchall()
-        db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'speech_lead_in_recovery_v2',unixepoch(),'{}')",speech)
+        speech = recover_speech_holds(db)
         short_alignment = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
           updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
           WHERE state='review' AND kind='render_written'
@@ -112,7 +167,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+len(speech)
+    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+speech
 
 
 def parallel_writer_context(queue):

@@ -40,6 +40,23 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             boundary(text,spoken(f"{LEAD_IN} creature loomed over a young man in a school uniform."))
 
+    def test_prepared_speech_bypasses_warmup_transcription(self):
+        import wave
+        from unittest.mock import Mock, patch
+        from cloud_narration import READY_PROFILE, restore_narration, payload, LEAD_IN
+
+        target = self.root / "verified.wav"
+        archive = Mock()
+        def fetch(kind, receipt, path, suffix):
+            with wave.open(str(path),"wb") as audio:
+                audio.setnchannels(1);audio.setsampwidth(2);audio.setframerate(24000)
+                audio.writeframes(b"\0\0"*24000)
+        archive.get_output.side_effect=fetch
+        with patch("cloud_narration.opening_boundary",side_effect=AssertionError("Prepared speech must not be trimmed again")):
+            result=restore_narration(archive,{"speech_profile":READY_PROFILE,"speech_processing":{"trimmed_seconds":4.2}},target)
+        self.assertEqual(result,{"trimmed_seconds":4.2,"audio_seconds":1.0})
+        self.assertNotIn(LEAD_IN,payload("A new story begins.",warm=False)["input"][0]["content"][0]["text"])
+
     def test_passing_panel_matches_camera_velocity_at_the_spoken_boundary(self):
         from cloud_panel_direction import camera_coordinates, connect_shots, motion_pose
 
@@ -723,7 +740,7 @@ class StoreTests(unittest.TestCase):
                            ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in records))
             db.execute("INSERT INTO project_task VALUES('project','part')")
             db.execute("INSERT INTO dependency VALUES('render-speech','saved-speech')")
-        self.assertEqual(recover_known_holds(path),6)
+        self.assertEqual(recover_known_holds(path),7)
         self.assertEqual(recover_known_holds(path),0)
         self.assertEqual(queue_private_exports(path),1)
         self.assertEqual(queue_private_exports(path),0)

@@ -107,6 +107,34 @@ def subject_layouts(readings, index):
     return layouts
 
 
+def align_without_prompt(audio, target, beats, signature):
+    """Independent recognition pass when prompted transcription cannot align."""
+    from camera_engine import align_beats
+    from cloud_narration import whisper
+    from manga_bot.core import Attention
+    import numpy as np
+    import subprocess
+
+    pcm = subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(audio),
+                                  "-ac","1","-ar","16000","-f","s16le","pipe:1"])
+    signal = np.frombuffer(pcm,dtype="<i2").astype(np.float32)/32768
+    with wave.open(str(audio),"rb") as clip:
+        duration = clip.getnframes()/clip.getframerate()
+    for name in ("base.en","small.en"):
+        segments,_ = whisper(name).transcribe(signal,language="en",word_timestamps=True,
+                                             beam_size=5,vad_filter=False)
+        words = [{"word":w.word,"start":w.start,"end":w.end} for segment in segments for w in segment.words]
+        try:
+            cues,ratio = align_beats(beats,words,duration)
+        except ValueError:
+            continue
+        value = {"signature":signature,"method":"Local Whisper "+name+" (unprompted)","words":words,
+                 "cues":cues,"alignment_ratio":ratio}
+        (target/"speech-timing.json").write_text(json.dumps(value),encoding="utf-8")
+        return value
+    raise Attention("Speech alignment failed after independent transcription")
+
+
 def speech_timing(archive, audio, draft, transcribe, *, require_words=False):
     from manga_bot.core import digest
 
@@ -133,7 +161,13 @@ def speech_timing(archive, audio, draft, transcribe, *, require_words=False):
     except (MediaBlocked, OSError, ValueError, KeyError, TypeError):
         pass
     cached.unlink(missing_ok=True)
-    value = transcribe(audio, target, beats, names)
+    from manga_bot.core import Attention
+    try:
+        value = transcribe(audio, target, beats, names)
+    except Attention as error:
+        if str(error)!="Speech alignment failed after two local models":
+            raise
+        value = align_without_prompt(audio,target,beats,signature)
     try:
         archive.call(archive.target, ["copyto", str(cached), remote, "--immutable", "--checksum"], 20)
     except MediaBlocked:
