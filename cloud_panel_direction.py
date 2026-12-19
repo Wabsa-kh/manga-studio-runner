@@ -414,6 +414,17 @@ def scene_camera(camera, pages, beats):
             if b-hy<=y+hy:
                 cy=max(b-hy,min(y+hy,.7*cy+.3*sy))
             frame={'z':z,'x':z*pw*(.5-cx),'y':z*1080*(.5-cy)}
+        scan_to=None
+        if len(group)==1 and b-y>.78 and r-x<.60 and last['end']-first['start']>=2.2:
+            # A tall, narrow panel is easier to read with a restrained vertical
+            # scan than with the entire page reduced to a small thumbnail.
+            pw=1080*page['size'][0]/page['size'][1]
+            z=min(1.30,1830/(pw*(r-x)*1.08))
+            if z>frame['z']*1.16:
+                cx=(x+r)/2;half=.5/z
+                frame={'z':z,'x':z*pw*(.5-cx),'y':z*1080*(.5-(y+half-.025))}
+                scan_to={**frame,'y':z*1080*(.5-(b-half+.025))}
+                report[group[0]]['coverage_type']='vertical scan'
         if not shots or shots[-1]['page_id']!=first['page_id']:
             shots.append({'page_id':first['page_id'],'start':first['start'],'end':last['end'],
                           'initial':frame,'moves':[],'targets':[],'cues':[],
@@ -425,6 +436,7 @@ def scene_camera(camera, pages, beats):
                 'at':first['start']-shot['start'],'until':last['end']-shot['start'],
                 'settled_at':first['start']-shot['start'],'panel_ids':[report[i]['panel'] for i in group],
                 'animate_hold':bool(subject) and any(not panels[i]['context'] for i in group)}
+        if scan_to:target['scan_to']=scan_to
         shot['targets'].append(target)
         shot['cues'].append({'beat_id':report[group[0]]['beat'],'start':first['start'],'end':last['end']})
         for i in group:
@@ -444,12 +456,22 @@ def scene_camera(camera, pages, beats):
         pw=1080*pages[panel['page_id']]['size'][0]/pages[panel['page_id']]['size'][1]
         x,y,r,b=panel['focus_bounds']
         visible=0
+        scan=row.get('coverage_type')=='vertical scan'
+        scanned_top,scanned_bottom=1.,0.
+        scanned_frames=0
         for frame in range(row['start_frame'],row['end_frame']):
             current=sample(shot,frame/fps-shot['start'],config,drift=False)
             z=current['z'];cx=.5-current['x']/(pw*z);cy=.5-current['y']/(1080*z)
             hx=960/(pw*z);hy=.5/z
-            if cx-hx<=x+.002 and cy-hy<=y+.002 and cx+hx>=r-.002 and cy+hy>=b-.002:
-                visible+=1
+            if cx-hx<=x+.002 and cx+hx>=r-.002:
+                if cy-hy<=y+.002 and cy+hy>=b-.002:
+                    visible+=1
+                if scan and cy+hy>y and cy-hy<b:
+                    scanned_top=min(scanned_top,cy-hy)
+                    scanned_bottom=max(scanned_bottom,cy+hy)
+                    scanned_frames+=1
+        if scan and scanned_top<=y+.002 and scanned_bottom>=b-.002:
+            visible=max(visible,scanned_frames)
         row['visible_frames']=visible
     return camera
 

@@ -98,6 +98,11 @@ def polish_camera(camera, pages, beats=(), *, scene_level=False):
             if scene_level:
                 target['settled_at']=arrival
             hold = stop - arrival
+            if scene_level and target.get('scan_to') and hold>.8:
+                end=target['scan_to']
+                moves.append({'at':arrival+.10,'duration':hold-.32,'from':current,'to':end,'role':'scene_scan'})
+                current=end
+                continue
             if hold < (4.0 if scene_level else 1.8) or (scene_level and not target.get('animate_hold')):
                 continue
             # Preserve the subject bounds. The extra margin gives long holds a

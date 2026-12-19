@@ -77,6 +77,21 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(all(row['visible_frames']>=12 for row in camera['panel_direction']))
         self.assertEqual(camera['shots'][0]['duration'],8.)
 
+    def test_scene_camera_reads_tall_narrow_panel_with_a_continuous_scan(self):
+        from cloud_panel_direction import scene_camera
+        from manga_bot.camera_v11 import policy
+
+        panel={'page_id':'p1','start':0.,'end':3.,'duration':3.,'focus_bounds':(.60,.01,.97,.95),
+               'subject':None,'context':False,'action':False,'source_path':'p.png','source_sha256':'digest'}
+        report={'panel':'tall','beat':'a','start_frame':0,'end_frame':90}
+        camera=scene_camera({'shots':[panel],'panel_direction':[report],'duration':3.,
+                             'config':policy({'width':1920,'height':1080})},
+                             {'p1':{'size':(600,900)}},[{'id':'a','intent':'dialogue'}])
+        self.assertGreater(camera['shots'][0]['initial']['z'],1.2)
+        self.assertEqual(camera['shots'][0]['moves'][0]['role'],'scene_scan')
+        self.assertEqual(camera['panel_direction'][0]['coverage_type'],'vertical scan')
+        self.assertGreaterEqual(camera['panel_direction'][0]['visible_frames'],12)
+
     def test_passing_panel_matches_camera_velocity_at_the_spoken_boundary(self):
         from cloud_panel_direction import camera_coordinates, connect_shots, motion_pose
 
