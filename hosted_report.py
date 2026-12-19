@@ -22,7 +22,14 @@ URL = f"http://127.0.0.1:{PORT}"
 def copy_database(source, target):
     with closing(sqlite3.connect(source, timeout=12)) as current:
         with closing(sqlite3.connect(target, timeout=12)) as viewed:
+            # Repeated full checkpoint refreshes otherwise accumulate a large
+            # local WAL if the viewer remains open for days.
+            viewed.execute("PRAGMA journal_size_limit=33554432")
             current.backup(viewed)
+            _, frames, saved = viewed.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            if frames == saved and frames > 0:
+                viewed.execute("PRAGMA busy_timeout=1000")
+                viewed.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 def download(private, target):
@@ -82,7 +89,7 @@ def view(private, auth, open_browser):
            "STUDIO_WORKER_TOKEN": auth["worker_token"], "STUDIO_REPORT_ONLY": "1"}
     server = subprocess.Popen(["node", "desktop_server.mjs"], cwd=ROOT, env=env)
     try:
-        for _ in range(20):
+        for _ in range(120):
             if server.poll() is not None:
                 raise RuntimeError("Report viewer did not start.")
             try:
