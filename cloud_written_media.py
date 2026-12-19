@@ -270,10 +270,13 @@ def render_written(archive, task, body, progress):
     if directed:
         from cloud_panel_direction import direct_panels
         settings.update(drift=0,zoom_drift=0,yaw_degrees=0,motion_blur=0)
-        camera, coverage = direct_panels(readings,draft,timing,pages,policy(settings))
-        coverage.update(intact_pages=len(pages),
-                        connected_moves=sum(row['entry']=='glide' for row in camera['panel_direction']),
-                        passing_panels=sum(row['entry']=='pass' for row in camera['panel_direction']),
+        camera, coverage = direct_panels(readings,draft,timing,pages,policy(settings),scene_level=True)
+        visible={row['panel'] for row in camera['panel_direction']
+                 if row['visible_frames']>=min(round(settings['fps']*.4),row['end_frame']-row['start_frame'])}
+        coverage.update(planned_panels=coverage['in_frame'],in_frame=len(visible),geometry_verified=len(visible),
+                        geometry_known=coverage['known'],intact_pages=len(pages),
+                        connected_moves=sum(move['role']=='panel_transfer' for shot in camera['shots'] for move in shot['moves']),
+                        shared_scene_panels=sum(row['layout']=='shared scene' for row in camera['panel_direction']),
                         word_anchors=sum(row['sync']=='spoken phrase' for row in camera['panel_direction']))
         prefilter_pages(camera, archive.root, area_only=anime, monochrome_pages=monochrome_pages)
     else:

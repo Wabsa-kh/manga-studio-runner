@@ -115,6 +115,18 @@ Direct the pacing around the story. Give consequential dialogue, reveals and
 turning points their own beats with the details the manga establishes. Compress
 repeat actions and routine transitions. Let important information land before
 moving scenes. Preserve the original order of reveals and flashbacks.
+Write around the situation, not one sentence for every panel. Combine consecutive
+visual actions from the same encounter into a flowing account, citing all the
+relevant source IDs within the current page beat. Carry the same subject or action naturally into the next page without repeating
+the setup. Use complete, conversational sentences. Page IDs keep camera
+placement precise; they do not require a new narration sentence for every image.
+Use the dialogue's meaning and the character's visible response to carry tension,
+humor, relief or surprise. Let the artwork show gestures, minor reactions and
+repeated visual details without spelling them out. Give crucial decisions,
+consequences and emotional reversals enough room, while using plain spoken English.
+Keep factual dialogue and reveals complete. Aim toward the lower end of the
+existing word budget when the images already make the action clear. Avoid forced
+emotion labels, dramatic embellishment, repetitive transitions or invented motives.
 When the manga establishes a new place, a time jump, or a remembered scene,
 orient the listener briefly before the next exchange. Let a setup, its reveal,
 and a visible reaction land in their shown order. Carry the last established

@@ -358,7 +358,103 @@ def connect_shots(shots, report):
         report[i]['entry'] = 'pass'
 
 
-def direct_panels(readings, draft, timing, pages, config):
+def scene_camera(camera, pages, beats):
+    """Keep the earlier page-based camera while retaining every timed panel."""
+    from manga_bot.camera_v11 import pose, sample
+    from cloud_camera import polish_camera
+
+    panels, report = camera['shots'], camera['panel_direction']
+    config = camera['config']
+    config.update(move_seconds=.82, yaw_degrees=.15, drift=0, zoom_drift=0,
+                  transition_seconds=.34, motion_blur=0)
+    shots = []
+    groups = []
+    for i,panel in enumerate(panels):
+        if groups and panels[groups[-1][-1]]['page_id']==panel['page_id']:
+            group = groups[-1]
+            prior = panels[group[-1]]
+            shared = panel['focus_bounds']
+            for j in group:
+                shared = union(shared,panels[j]['focus_bounds'])
+            a,b = prior['focus_bounds'],panel['focus_bounds']
+            overlap = min(a[3],b[3])-max(a[1],b[1])
+            same_row = overlap >= .55*min(a[3]-a[1],b[3]-b[1])
+            brief = min(prior['duration'],panel['duration'])<1.35
+            very_brief = min(prior['duration'],panel['duration'])<.70
+            same_beat = report[group[-1]]['beat']==report[i]['beat']
+            # A row can be read in one frame. Avoid splitting a short reaction
+            # or a small contextual panel into a separate zoom.
+            if (len(group)<4 and (same_row or brief or (same_beat and prior['context'] and panel['context']))
+                    and shared[3]-shared[1]<=(.82 if very_brief else .58)):
+                group.append(i)
+                continue
+        groups.append([i])
+
+    for group in groups:
+        first,last = panels[group[0]],panels[group[-1]]
+        page = pages[first['page_id']]
+        bounds = first['focus_bounds']
+        subject = None
+        for i in group:
+            bounds = union(bounds,panels[i]['focus_bounds'])
+            if panels[i]['subject']:
+                subject = union(subject,panels[i]['subject']) if subject else panels[i]['subject']
+        x,y,r,b = bounds
+        box = (x,y,r-x,b-y)
+        frame = pose(box,box,page,config)
+        if subject:
+            # The old page-width framing sets the scale. Move the center toward
+            # the verified characters only as far as the full art still fits.
+            z=frame['z'];pw=1080*page['size'][0]/page['size'][1]
+            cx=.5-frame['x']/(z*pw);cy=.5-frame['y']/(z*1080)
+            hx=930/(z*pw);hy=510/(z*1080)
+            sx,sy=(subject[0]+subject[2])/2,(subject[1]+subject[3])/2
+            if r-hx<=x+hx:
+                cx=max(r-hx,min(x+hx,.7*cx+.3*sx))
+            if b-hy<=y+hy:
+                cy=max(b-hy,min(y+hy,.7*cy+.3*sy))
+            frame={'z':z,'x':z*pw*(.5-cx),'y':z*1080*(.5-cy)}
+        if not shots or shots[-1]['page_id']!=first['page_id']:
+            shots.append({'page_id':first['page_id'],'start':first['start'],'end':last['end'],
+                          'initial':frame,'moves':[],'targets':[],'cues':[],
+                          'transition':config['transitions'][len(shots)%len(config['transitions'])],
+                          'source_path':first['source_path'],'source_sha256':first['source_sha256']})
+        shot=shots[-1]
+        shot['end']=last['end']
+        target={'pose':frame,'subject_box':box,'kind':'character' if subject else 'panel',
+                'at':first['start']-shot['start'],'until':last['end']-shot['start'],
+                'settled_at':first['start']-shot['start'],'panel_ids':[report[i]['panel'] for i in group],
+                'animate_hold':bool(subject) and any(not panels[i]['context'] for i in group)}
+        shot['targets'].append(target)
+        shot['cues'].append({'beat_id':report[group[0]]['beat'],'start':first['start'],'end':last['end']})
+        for i in group:
+            report[i]['layout']='shared scene' if len(group)>1 else 'page view'
+            report[i]['entry']='hold' if i!=group[0] else ('page change' if len(shot['targets'])==1 else 'pan')
+    for shot in shots:
+        shot['duration']=shot['end']-shot['start']
+    camera['shots']=shots
+    polish_camera(camera,pages,beats,scene_level=True)
+    camera['config']['yaw_degrees']=.15
+    camera['version']='vnext-scene-camera-4'
+    # Measure actual sampled framing, not just the number of scheduled panels.
+    # This provides a coverage receipt even when a fast cue needs a shared view.
+    fps=config['fps']
+    for panel,row in zip(panels,report):
+        shot=next(s for s in shots if s['page_id']==panel['page_id'] and s['start']<=panel['start']<s['end'])
+        pw=1080*pages[panel['page_id']]['size'][0]/pages[panel['page_id']]['size'][1]
+        x,y,r,b=panel['focus_bounds']
+        visible=0
+        for frame in range(row['start_frame'],row['end_frame']):
+            current=sample(shot,frame/fps-shot['start'],config,drift=False)
+            z=current['z'];cx=.5-current['x']/(pw*z);cy=.5-current['y']/(1080*z)
+            hx=960/(pw*z);hy=.5/z
+            if cx-hx<=x+.002 and cy-hy<=y+.002 and cx+hx>=r-.002 and cy+hy>=b-.002:
+                visible+=1
+        row['visible_frames']=visible
+    return camera
+
+
+def direct_panels(readings, draft, timing, pages, config, *, scene_level=False):
     by_page, assignments = source_panels(readings, draft['beats'])
     cues = {cue['beat_id']:cue for cue in timing['cues']}
     fps = config['fps']
@@ -387,8 +483,12 @@ def direct_panels(readings, draft, timing, pages, config):
         raise MediaBlocked('Page direction did not cover the narration continuously.')
     required = {panel['id'] for panels in assignments.values() for panel in panels}
     shown = {row['panel'] for row in report}
-    group_panels(shots, report)
-    share_fast_transfers(shots, report)
-    connect_shots(shots, report)
-    return {'version':'page-direction-v5', 'config':config, 'shots':shots, 'duration':timing['cues'][-1]['end'],
-            'panel_direction':report}, {'in_frame':len(shown), 'known':len(required), 'cited_and_context':True}
+    camera={'version':'page-direction-v5', 'config':config, 'shots':shots, 'duration':timing['cues'][-1]['end'],
+            'panel_direction':report}
+    if scene_level:
+        scene_camera(camera,pages,draft['beats'])
+    else:
+        group_panels(shots, report)
+        share_fast_transfers(shots, report)
+        connect_shots(shots, report)
+    return camera, {'in_frame':len(shown), 'known':len(required), 'cited_and_context':True}

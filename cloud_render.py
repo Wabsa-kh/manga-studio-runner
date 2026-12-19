@@ -93,20 +93,29 @@ def render(data, audio, target):
             super().__init__(plan)
             self.shot_starts = [shot['start'] for shot in plan['shots']]
             self.page_direction = plan.get('version') == 'page-direction-v5'
+            self.scene_camera = plan.get('version') == 'vnext-scene-camera-4'
             self.held_frames = {}
 
         def image(self, shot, elapsed):
-            if not self.page_direction:
+            if not self.page_direction and not self.scene_camera:
                 return super().image(shot, elapsed)
             pose = shot['initial']
             yaw = 0
             move = next(iter(shot['moves']),None)
             hold = not move or elapsed <= move['at']
+            if self.scene_camera:
+                pose = render_v11.sample(shot,elapsed,self.cfg,drift=False)
+                move = next((m for m in shot['moves'] if m['at']<elapsed<m['at']+m['duration']),None)
+                hold = move is None
+                if move and move.get('role')=='panel_transfer':
+                    phase=(elapsed-move['at'])/move['duration']
+                    direction=1 if move['to']['x']>=move['from']['x'] else -1
+                    yaw=direction*self.cfg['yaw_degrees']*math.sin(math.pi*phase)**2
             if hold:
                 key = (shot['source_path'],*pose.values())
                 if key in self.held_frames:
                     return self.held_frames[key]
-            else:
+            elif not self.scene_camera:
                 phase = min(1,(elapsed-move['at'])/move['duration'])
                 pose = motion_pose(move,phase)
                 yaw = move['yaw'] * math.sin(math.pi*phase)**2

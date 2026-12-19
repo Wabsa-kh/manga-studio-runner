@@ -57,6 +57,26 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(result,{"trimmed_seconds":4.2,"audio_seconds":1.0})
         self.assertNotIn(LEAD_IN,payload("A new story begins.",warm=False)["input"][0]["content"][0]["text"])
 
+    def test_scene_camera_shares_rows_and_keeps_timed_panel_coverage(self):
+        from cloud_panel_direction import scene_camera
+        from manga_bot.camera_v11 import policy
+
+        bounds=[(.52,.04,.95,.30),(.05,.04,.48,.30),(.05,.34,.95,.64),(.08,.69,.92,.96)]
+        shots=[];report=[]
+        for i,box in enumerate(bounds):
+            shots.append({'page_id':'p1','start':i*2.,'end':(i+1)*2.,'duration':2.,
+                          'focus_bounds':box,'subject':None,'context':False,'action':False,
+                          'source_path':'p.png','source_sha256':'digest'})
+            report.append({'panel':f'p{i}','beat':'one','start_frame':i*60,'end_frame':(i+1)*60})
+        camera=scene_camera({'shots':shots,'panel_direction':report,'duration':8.,
+                            'config':policy({'width':1920,'height':1080})},
+                            {'p1':{'size':(600,900)}},[{'id':'one','intent':'dialogue'}])
+        self.assertEqual(len(camera['shots']),1)
+        self.assertEqual(len(camera['shots'][0]['targets']),3)
+        self.assertEqual([row['panel'] for row in camera['panel_direction']],['p0','p1','p2','p3'])
+        self.assertTrue(all(row['visible_frames']>=12 for row in camera['panel_direction']))
+        self.assertEqual(camera['shots'][0]['duration'],8.)
+
     def test_passing_panel_matches_camera_velocity_at_the_spoken_boundary(self):
         from cloud_panel_direction import camera_coordinates, connect_shots, motion_pose
 

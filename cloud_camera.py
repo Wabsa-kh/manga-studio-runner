@@ -60,7 +60,7 @@ def prefilter_pages(camera, folder, *, area_only=False, monochrome_pages=()):
         shot["source_path"], shot["source_sha256"] = proxies[shot["source_path"]]
 
 
-def polish_camera(camera, pages, beats=()):
+def polish_camera(camera, pages, beats=(), *, scene_level=False):
     """Use deliberate transfers and small, continuous moves during long holds."""
     from manga_bot.camera_v11 import pose
 
@@ -85,13 +85,20 @@ def polish_camera(camera, pages, beats=()):
             arrival = start
             if change:
                 travel = min(config['move_seconds'], max(0,stop-start)*0.23, 0.19+distance*0.55)
+                move_start=start
+                if scene_level:
+                    travel=min(config['move_seconds'],max(0,stop-start)*.32,.42+distance*.38)
+                    previous_end=moves[-1]['at']+moves[-1]['duration'] if moves else 0
+                    move_start=max(previous_end,start-min(.22,travel*.42))
                 if travel > 0:
-                    moves.append({"at": start, "duration": travel, "from": current, "to": frame,
+                    moves.append({"at": move_start, "duration": travel, "from": current, "to": frame,
                                   "role": "panel_transfer"})
-                    arrival += travel
+                    arrival = move_start + travel
                     current = frame
+            if scene_level:
+                target['settled_at']=arrival
             hold = stop - arrival
-            if hold < 1.8:
+            if hold < (4.0 if scene_level else 1.8) or (scene_level and not target.get('animate_hold')):
                 continue
             # Preserve the subject bounds. The extra margin gives long holds a
             # small forward move without resetting to the start before a cut.
@@ -108,7 +115,9 @@ def polish_camera(camera, pages, beats=()):
             vertical = [(top - 30,'y',-1),(1050 - bottom,'y',1)]
             fit = min(930/max(1,960-left,right-960),510/max(1,540-top,bottom-540))
             ratio = min(1.044, 1+hold*0.007, ceiling/z, fit)
-            if ratio >= 1.009 and (target.get('kind')=='character' or target_number % 3==0):
+            if scene_level:
+                ratio=min(ratio,1.023)
+            if ratio >= 1.009 and (target.get('kind')=='character' or (not scene_level and target_number % 3==0)):
                 end = {key: value * ratio for key, value in current.items()}
                 role = "ken_burns_push"
             else:
@@ -116,14 +125,14 @@ def polish_camera(camera, pages, beats=()):
                 y_room, _, y_direction = max(vertical)
                 if max(x_room,y_room)<10:
                     continue
-                travel = min(34,hold*6)
+                travel = min(18,hold*4) if scene_level else min(34,hold*6)
                 x_move = x_direction*min(max(0,x_room),travel*(0.45 if height>width else 1))
                 y_move = y_direction*min(max(0,y_room),travel*(1 if height>width else 0.45))
                 if max(abs(x_move),abs(y_move)) < 8:
                     continue
                 end = {**current,'x':current['x']+x_move,'y':current['y']+y_move}
                 role = 'ken_burns_track'
-            moves.append({"at": arrival + 0.12, "duration": hold - 0.24,
+            moves.append({"at": arrival + 0.12, "duration": hold - (0.38 if scene_level else 0.24),
                           "from": current, "to": end, "role": role})
             current = end
         shot["moves"] = moves
