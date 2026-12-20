@@ -76,7 +76,7 @@ def restore_original(task,body,folder):
         raise SourceUnavailable("Storage transfer timed out before generation.") from error
     if run.returncode:
         details=run.stderr.decode(errors="replace").lower()
-        if transient_drive_error(details):
+        if transient_drive_error(details) or not any(marker in details for marker in ('object not found','file not found','directory not found')):
             raise SourceUnavailable("Storage is temporarily unavailable before generation.")
         return None
     if not path.is_file():return None

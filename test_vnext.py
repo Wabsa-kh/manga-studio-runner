@@ -756,6 +756,29 @@ class StoreTests(unittest.TestCase):
                                    self.root/"retrieved.png")
             self.assertEqual(page.read_bytes(),video.read_bytes())
 
+    def test_metadata_only_unit_and_failed_source_unblock_without_dropping_story(self):
+        from cloud_production import recover_known_holds
+        from cloud_writer import metadata_only
+        path=self.root/'source-recovery.sqlite'
+        cover={'page_id':'cover','story':False,'page_kind':'cover','evidence':{'pages':[
+            {'panels':[{'visible_events':[],'texts':[{'kind':'metadata','text':'Title'}]}],'uncertainties':[]}]}}
+        story={**cover,'page_id':'story','evidence':{'pages':[{'panels':[{'visible_events':['She speaks'],'texts':[]}]}]}}
+        self.assertTrue(metadata_only([cover]));self.assertFalse(metadata_only([story]))
+        with closing(sqlite3.connect(path)) as db,db:
+            db.executescript((Path(__file__).parent/'cloud'/'schema.sql').read_text(encoding='utf-8'))
+            rows=[('missing','read_page',{},'review',{'reason':'Source could not be downloaded and hash-verified.'}),
+                  ('cover','read_page',{},'done',cover),('story','read_page',{},'done',story),
+                  ('writer','write_unit',{'unit':'unit-0001','chapters':['1'],'readings':['cover']},'review',{'reason':"Writer validation recovery exhausted for unit-0001: ['Empty narration']"}),
+                  ('story-writer','write_unit',{'unit':'unit-0002','chapters':['2'],'readings':['story']},'queued',{})]
+            db.executemany('INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)',
+                ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in rows))
+        self.assertEqual(recover_known_holds(path),2)
+        self.assertEqual(recover_known_holds(path),0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM task WHERE id='missing'").fetchone()[0],'queued')
+            self.assertEqual(db.execute("SELECT state,json_extract(result,'$.omission') FROM task WHERE id='writer'").fetchone(),('omitted','metadata_only'))
+            self.assertEqual(db.execute("SELECT state FROM task WHERE id='story-writer'").fetchone()[0],'queued')
+
     def test_recovery_and_automatic_private_upload_are_idempotent(self):
         from cloud_production import queue_private_exports, recover_known_holds
 

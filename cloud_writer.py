@@ -31,6 +31,29 @@ def held_writer(exc):
                         "key_sweep_exhausted": not exc.transient}, 300 if exc.transient else 180
 
 
+def metadata_only(readings):
+    """Recognize verified title/credit/blank pages without dropping story art or dialogue."""
+    if not readings:
+        return False
+    for reading in readings:
+        if reading.get('story') is not False or reading.get('page_kind') not in ('cover','credit','advertisement','blank'):
+            return False
+        pages=reading.get('evidence',{}).get('pages',[])
+        if not pages or any(page.get('uncertainties') for page in pages):
+            return False
+        for page in pages:
+            for panel in page.get('panels',[]):
+                if panel.get('visible_events') or any(text.get('kind')!='metadata' for text in panel.get('texts',[])):
+                    return False
+    return True
+
+
+def metadata_receipt(body, readings):
+    return {'reason':'Verified metadata-only unit; no story narration is required.',
+            'omission':'metadata_only','unit':body['unit'],'chapters':body['chapters'],
+            'pages':[reading['page_id'] for reading in readings]}
+
+
 def process(task, body, credentials, cloud, usage, restore_original):
     from manga_bot.core import Attention, save
     from manga_bot.stages import write_unit
@@ -42,6 +65,9 @@ def process(task, body, credentials, cloud, usage, restore_original):
     if body.get("prefer_evidence_writer"):
         routes.reverse()
     inputs = {row["id"]: row for row in task["inputs"]}
+    current = [inputs[key] for key in body['readings']]
+    if metadata_only(current):
+        return 'omitted',metadata_receipt(body,current),0
     previous = [inputs[key]["draft"] for key in body["previous"] if key in inputs and "draft" in inputs[key]]
     from series_writing_v9 import ledger
     history = []

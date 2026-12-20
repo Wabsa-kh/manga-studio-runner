@@ -315,7 +315,10 @@ async function handle(req,env,ctx) {
       AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
       AND NOT EXISTS(SELECT 1 FROM dependency dep JOIN task needed ON needed.id=dep.prerequisite
         WHERE dep.task_id=task.id AND needed.state!='done'
-          AND NOT (task.kind IN ('write_unit','render_written') AND needed.kind='read_page' AND needed.state='omitted'))
+          AND NOT (task.kind IN ('write_unit','render_written') AND needed.kind='read_page' AND needed.state='omitted')
+          AND NOT (task.kind='write_unit' AND needed.kind='read_page' AND needed.state='review'
+            AND needed.id NOT IN (SELECT value FROM json_each(task.payload,'$.readings'))
+            AND EXISTS(SELECT 1 FROM event WHERE task_id=needed.id AND action='source_transfer_retry_v1')))
     GROUP BY kind,profile`).bind(t,t,t-600).all();
   return json({kinds:rows.results});
  }
@@ -332,7 +335,8 @@ async function handle(req,env,ctx) {
  if(path==="/worker/production-state"){
   if(!Array.isArray(d.ids)||d.ids.length>150||d.ids.some(id=>!ok(id,240)))return json({error:"Invalid production receipt IDs"},400);
   const result=await db.prepare(`SELECT id,state,
-    CASE WHEN kind IN ('colab_download','archive_chapter','render_written','write_editorial') AND state='done' THEN result END AS result
+    CASE WHEN kind IN ('colab_download','archive_chapter','render_written','write_editorial') AND state='done'
+      OR kind='write_unit' AND state='omitted' THEN result END AS result
     FROM task WHERE id IN (SELECT value FROM json_each(?))`).bind(compact(d.ids)).all();
   return json({tasks:result.results});
  }
@@ -686,7 +690,10 @@ async function handle(req,env,ctx) {
     WHERE id=(SELECT id FROM task WHERE ((state='queued' AND due<=?) OR (state='running' AND expires<=?))
               AND NOT EXISTS(SELECT 1 FROM dependency dep JOIN task needed ON needed.id=dep.prerequisite
                              WHERE dep.task_id=task.id AND needed.state!='done'
-                               AND NOT (task.kind IN ('write_unit','render_written') AND needed.kind='read_page' AND needed.state='omitted'))
+                               AND NOT (task.kind IN ('write_unit','render_written') AND needed.kind='read_page' AND needed.state='omitted')
+          AND NOT (task.kind='write_unit' AND needed.kind='read_page' AND needed.state='review'
+            AND needed.id NOT IN (SELECT value FROM json_each(task.payload,'$.readings'))
+            AND EXISTS(SELECT 1 FROM event WHERE task_id=needed.id AND action='source_transfer_retry_v1')))
               AND (kind NOT LIKE 'colab_%' OR json_extract(payload,'$.colab_slot')=?)
               ${gpuAvailable}
               AND attempts<3 AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1') AND kind IN (${marks}) ${env.DESKTOP?projectGate:""} ORDER BY priority,due,id LIMIT 1) RETURNING id,kind,payload,lease,attempts`)

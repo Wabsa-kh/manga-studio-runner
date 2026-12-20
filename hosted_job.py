@@ -352,8 +352,27 @@ def pending_soon(database, cutoff, suspended=()):
              SELECT 1 FROM control WHERE name='project:'||p.project AND value IN ('paused','archived'))))
           AND NOT EXISTS(SELECT 1 FROM dependency d JOIN task p ON p.id=d.prerequisite
            WHERE d.task_id=t.id AND p.state!='done' AND NOT (
-            t.kind IN ('write_unit','render_written') AND p.kind='read_page' AND p.state='omitted'))
+            t.kind IN ('write_unit','render_written') AND p.kind='read_page' AND p.state='omitted')
+           AND NOT (t.kind='write_unit' AND p.kind='read_page' AND p.state='review'
+             AND p.id NOT IN (SELECT value FROM json_each(t.payload,'$.readings'))
+             AND EXISTS(SELECT 1 FROM event WHERE task_id=p.id AND action='source_transfer_retry_v1')))
           LIMIT 1""",(int(cutoff),int(cutoff),int(cutoff),json.dumps(sorted(suspended)))).fetchone() is not None
+
+
+def blocked_work_summary(database):
+    """Explain remaining work rather than describing a blocked queue as idle."""
+    with closing(sqlite3.connect(database,timeout=8)) as db:
+        pending=db.execute("SELECT count(*) FROM task WHERE state='queued'").fetchone()[0]
+        holds=db.execute("""SELECT t.kind,json_extract(t.payload,'$.unit'),json_extract(t.payload,'$.page_id'),
+          coalesce(json_extract(t.result,'$.reason'),'Review required'),
+          (SELECT count(*) FROM dependency d JOIN task q ON q.id=d.task_id
+            WHERE d.prerequisite=t.id AND q.state='queued')
+          FROM task t WHERE state='review' LIMIT 12""").fetchall()
+        if not pending and not holds:
+            return
+        print(f"Remaining queue: {pending} queued; {len(holds)} review holds shown.",flush=True)
+        for kind,unit,page,reason,dependents in holds:
+            print(f"Blocked: {kind} {unit or page or ''} ({dependents} queued dependents) — {str(reason)[:220]}",flush=True)
 
 
 def productive_count(database):
@@ -407,7 +426,10 @@ def continuation_work(database, available):
                 SELECT 1 FROM control WHERE name='project:'||q.project AND value IN ('paused','archived'))))
             AND NOT EXISTS(SELECT 1 FROM dependency d JOIN task p ON p.id=d.prerequisite
               WHERE d.task_id=t.id AND p.state<>'done' AND NOT (
-                t.kind IN ('write_unit','render_written') AND p.kind='read_page' AND p.state='omitted'))
+                t.kind IN ('write_unit','render_written') AND p.kind='read_page' AND p.state='omitted')
+           AND NOT (t.kind='write_unit' AND p.kind='read_page' AND p.state='review'
+             AND p.id NOT IN (SELECT value FROM json_each(t.payload,'$.readings'))
+             AND EXISTS(SELECT 1 FROM event WHERE task_id=p.id AND action='source_transfer_retry_v1')))
             AND NOT EXISTS(SELECT 1 FROM request_usage u WHERE u.task_id=t.id AND u.settled IS NULL)
           LIMIT 1
         """,(json.dumps(sorted(available)),)).fetchone() is not None
@@ -642,6 +664,7 @@ def hosted(minutes):
                     if not pending_soon(queue,min(stop_at-180,now+600),suspended):
                         end_reason=("remaining work blocked after key sweep: " + ", ".join(sorted(suspended_groups))
                                     if suspended_groups else "no ready work in this session")
+                        blocked_work_summary(queue)
                         break
                 time.sleep(10)
             if end_reason is None:

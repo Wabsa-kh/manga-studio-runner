@@ -108,10 +108,52 @@ def recover_speech_holds(db):
     return recovered
 
 
+def recover_source_and_metadata(db):
+    from cloud_writer import metadata_only, metadata_receipt
+
+    eligible = """NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
+      AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+          WHERE p.task_id=task.id AND c.value IN ('paused','archived'))"""
+    # A failed file transfer happens before the provider request. Retry the
+    # original content address without regenerating or changing accepted evidence.
+    pages=db.execute(f"""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
+      updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
+      WHERE kind='read_page' AND state='review'
+      AND json_extract(result,'$.reason')='Source could not be downloaded and hash-verified.'
+      AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='source_transfer_retry_v1')
+      AND NOT EXISTS(SELECT 1 FROM request_usage WHERE task_id=task.id AND (settled IS NULL OR status='unknown'))
+      AND {eligible} RETURNING id""").fetchall()
+    db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'source_transfer_retry_v1',unixepoch(),'{}')",pages)
+    completed=0
+    rows=db.execute(f"""SELECT id,payload FROM task WHERE kind='write_unit'
+      AND (state='queued' OR (state='review' AND json_extract(result,'$.reason') LIKE '%Empty narration%'))
+      AND {eligible}""").fetchall()
+    for task,raw in rows:
+        body=json.loads(raw)
+        keys=body.get('readings',[])
+        if not keys:
+            continue
+        receipts=db.execute("""SELECT result FROM task WHERE kind='read_page' AND state='done'
+          AND id IN (SELECT value FROM json_each(?))""",(json.dumps(keys),)).fetchall()
+        if len(receipts)!=len(keys):
+            continue
+        readings=[json.loads(receipt) for receipt, in receipts]
+        if not metadata_only(readings):
+            continue
+        result=metadata_receipt(body,readings)
+        db.execute("""UPDATE task SET state='omitted',result=?,progress=100,updated=unixepoch(),
+          worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(json.dumps(result),task))
+        db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'metadata_unit_complete',unixepoch(),?)",
+                   (task,json.dumps({'reason':result['reason']})))
+        completed+=1
+    return len(pages)+completed
+
+
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
         speech = recover_speech_holds(db)
+        source_and_metadata = recover_source_and_metadata(db)
         short_alignment = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
           updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
           WHERE state='review' AND kind='render_written'
@@ -167,7 +209,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+speech
+    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+speech+source_and_metadata
 
 
 def parallel_writer_context(queue):
@@ -334,6 +376,9 @@ def reconcile(cloud):
                 renders[writer]=saved
                 gpu_jobs.pop(writer,None)
 
+        for writer,row in writer_status.items():
+            if row['state']=='omitted' and json.loads(row['result'] or '{}').get('omission')=='metadata_only':
+                gpu_jobs.pop(writer,None)
         gpu_status = lookup(list({job[0] for job in gpu_jobs.values()}))
         queued_gpu = set()
         for gpu_id, gpu_body in gpu_jobs.values():
@@ -351,6 +396,8 @@ def reconcile(cloud):
         new_renders = 0
         for writer in writers:
             row = writer_status.get(writer)
+            if row and row['state']=='omitted' and json.loads(row['result'] or '{}').get('omission')=='metadata_only':
+                continue
             if row is None or row["state"] != "done":
                 blocked = True
                 continue
