@@ -16,6 +16,14 @@ class MediaBlocked(Exception):
 class MediaNotFound(MediaBlocked):
     """Drive confirmed that the requested object does not exist."""
 
+class MissingMediaInput(MediaNotFound):
+    """No registered storage contains the content-addressed input."""
+    def __init__(self,kind,receipt,slot):
+        self.digest=receipt['sha256']
+        self.task_id=receipt.get('id')
+        super().__init__(f"Verified {kind} input {self.digest[:12]} unavailable (expected Drive {slot}).")
+
+
 class DriveTransient(MediaBlocked):
     """A Drive transport or service failure that can be retried."""
 
@@ -129,10 +137,43 @@ class Archive:
         name=receipt["object"]
         if name!=f"{kind}/{digest[:2]}/{digest}{suffix}":
             raise MediaBlocked("Invalid output receipt path.")
-        storage=self.on_slot(receipt.get("storage_slot",self.dest))
-        storage.call(storage.target,["copyto",storage.destination+"/"+name,str(path)],timeout)
-        if checksum(path)!=digest:raise MediaBlocked("Media checksum mismatch.")
-        return path
+        preferred=receipt.get("storage_slot",self.dest)
+        slots=[preferred,*(slot for slot in range(2,9) if slot!=preferred and
+             os.environ.get(f"MANGA_RCLONE_CONFIG_{slot}") and os.environ.get(f"MANGA_DRIVE_REMOTE_{slot}"))]
+        unavailable=False
+        for slot in slots:
+            try:
+                storage=self.on_slot(slot)
+            except MediaBlocked:
+                unavailable=True
+                continue
+            remote=storage.destination+"/"+name
+            for attempt in range(2 if slot==preferred else 1):
+                path.unlink(missing_ok=True)
+                try:
+                    if slot!=preferred:
+                        record=json.loads(storage.call(storage.target,["lsjson",remote,"--stat"],45))
+                        if receipt.get('bytes') and record.get('Size')!=receipt['bytes']:
+                            break
+                    storage.call(storage.target,["copyto",remote,str(path)],timeout)
+                    if path.is_file() and checksum(path)==digest:
+                        if slot!=preferred:
+                            print(f"Recovered verified {kind} input {digest[:12]} from Drive {slot}.",flush=True)
+                        return path
+                except MediaNotFound:
+                    pass
+                except DriveTransient:
+                    unavailable=True
+                    break
+                except (MediaBlocked,ValueError):
+                    unavailable=True
+                    break
+                if attempt==0 and slot==preferred:
+                    time.sleep(2)
+        path.unlink(missing_ok=True)
+        if unavailable:
+            raise DriveTransient(f"Storage lookup for {kind} input {digest[:12]} is temporarily unavailable.")
+        raise MissingMediaInput(kind,receipt,preferred)
     def get_page(self,receipt,path):
         digest=receipt["sha256"]
         name=f"/objects/{digest[:2]}/{digest[2:]}"
@@ -175,7 +216,14 @@ class Archive:
                     if existing.get('Size')!=length or hashes.get('md5')!=md5:
                         raise upload_error
                     return {"object":name,"sha256":digest,"bytes":length,"drive_file_id":existing.get("ID"),"storage_slot":storage.dest}
-                result=json.loads(storage.call(storage.target,["lsjson",goal,"--stat","--hash"],120))
+                for attempt in range(3):
+                    try:
+                        result=json.loads(storage.call(storage.target,["lsjson",goal,"--stat","--hash"],120))
+                        break
+                    except (MediaNotFound,DriveTransient) as error:
+                        if attempt==2:
+                            raise DriveTransient("Uploaded media verification is temporarily unavailable.") from error
+                        time.sleep(2*(attempt+1))
                 hashes={k.lower():v for k,v in result.get("Hashes",{}).items()}
                 if result.get("Size")!=length or hashes.get("md5","").lower()!=md5:
                     raise MediaBlocked("Final upload verification failed.")
@@ -495,6 +543,8 @@ def process(task,cloud):
             result=(chapter(archive,rows,body,report) if task["kind"]=="render_legacy"
                     else assemble(archive,rows,task,body,report))
         return "done",result,0
+    except MissingMediaInput as error:
+        return "review",{"reason":str(error),"missing_task":error.task_id,"missing_sha256":error.digest},0
     except DriveCapacityUnavailable as error:
         return "deferred",{"reason":str(error)},300
     except StorageHold as error:

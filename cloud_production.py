@@ -149,11 +149,60 @@ def recover_source_and_metadata(db):
     return len(pages)+completed
 
 
+def recover_missing_media(db):
+    """Retry opaque storage failures, and rebuild only a verified missing dependency."""
+    old=db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),
+       progress=0,worker=NULL,lease=NULL,expires=NULL
+       WHERE kind IN ('render_written','assemble_written','render_legacy','assemble_legacy') AND state='review'
+       AND json_extract(result,'$.reason')='Drive could not find the requested object.'
+       AND NOT EXISTS(SELECT 1 FROM event WHERE task_id=task.id AND action='media_lookup_retry_v1')
+       AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
+       AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+           WHERE p.task_id=task.id AND c.value IN ('paused','archived')) RETURNING id""").fetchall()
+    db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'media_lookup_retry_v1',unixepoch(),'{}')",old)
+    repaired=0
+    failures=db.execute("""SELECT id,result FROM task WHERE state='review' AND kind IN ('assemble_written','render_written')
+        AND json_extract(result,'$.missing_task') IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM control WHERE name IN ('paused','stage:'||task.kind) AND value='1')
+        AND NOT EXISTS(SELECT 1 FROM project_task p JOIN control c ON c.name='project:'||p.project
+            WHERE p.task_id=task.id AND c.value IN ('paused','archived'))""").fetchall()
+    for consumer,raw in failures:
+        failure=json.loads(raw); key=failure['missing_task'];digest=failure['missing_sha256']
+        existing=db.execute("""SELECT t.state,json_extract(t.result,'$.sha256'),json_extract(t.payload,'$.media_repair')
+            FROM dependency d JOIN task t ON t.id=d.prerequisite WHERE d.task_id=? AND t.id=?""",(consumer,key)).fetchone()
+        if existing and (existing[0] in ('queued','running') and existing[2]==digest or existing[0]=='done' and existing[1]!=digest):
+            db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),
+                progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(consumer,))
+            repaired+=1
+            continue
+        source=db.execute("""SELECT t.kind,t.payload,t.result FROM dependency d JOIN task t ON t.id=d.prerequisite
+          WHERE d.task_id=? AND t.id=? AND t.state='done' AND t.kind IN ('render_written','tts')
+          AND json_extract(t.result,'$.sha256')=?
+          AND NOT EXISTS(SELECT 1 FROM dependency x JOIN task active ON active.id=x.task_id
+                         WHERE x.prerequisite=t.id AND active.state='running')
+          AND NOT EXISTS(SELECT 1 FROM control WHERE name='stage:'||t.kind AND value='1')""",(consumer,key,digest)).fetchone()
+        if not source or db.execute("SELECT 1 FROM event WHERE task_id=? AND action='missing_media_rebuild' LIMIT 1",(key,)).fetchone():
+            continue
+        kind,payload,receipt=source;body=json.loads(payload)
+        body['media_repair']=digest
+        if kind=='tts':
+            body.update(direct_speech=True,direct_validation_retries=0,repair_speech=json.loads(receipt))
+        db.execute("""UPDATE task SET state='queued',payload=?,attempts=0,due=unixepoch(),updated=unixepoch(),
+            progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(json.dumps(body),key))
+        db.execute("INSERT INTO event(task_id,action,at,detail) VALUES(?,'missing_media_rebuild',unixepoch(),?)",
+                   (key,json.dumps({'sha256':digest})))
+        db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),updated=unixepoch(),
+            progress=0,worker=NULL,lease=NULL,expires=NULL WHERE id=?""",(consumer,))
+        repaired+=2
+    return len(old)+repaired
+
+
 def recover_known_holds(queue):
     """Recover known failures without dropping evidence or clearing request receipts."""
     with closing(sqlite3.connect(queue,timeout=8)) as db, db:
         speech = recover_speech_holds(db)
         source_and_metadata = recover_source_and_metadata(db)
+        media_recovery = recover_missing_media(db)
         short_alignment = db.execute("""UPDATE task SET state='queued',attempts=0,due=unixepoch(),
           updated=unixepoch(),progress=0,worker=NULL,lease=NULL,expires=NULL
           WHERE state='review' AND kind='render_written'
@@ -209,7 +258,7 @@ def recover_known_holds(queue):
             ('generation_timeout_recovery','reader_operator_retry','writer_operator_retry'))
           RETURNING id""").fetchall()
         db.executemany("INSERT INTO event(task_id,action,at,detail) VALUES(?,'generation_timeout_recovery',unixepoch(),'{}')",recovered)
-    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+speech+source_and_metadata
+    return len(rows)+len(recovered)+shorter_wait+transfer+short_alignment+speech+source_and_metadata+media_recovery
 
 
 def parallel_writer_context(queue):

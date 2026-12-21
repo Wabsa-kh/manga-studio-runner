@@ -74,7 +74,8 @@ def process(task,cloud,render_slot=0):
     legacy=root/"legacy"
     reusable=_intake_sessions.get(slot) if intake else None
     session=reusable[0] if reusable else "vnext-"+hashlib.sha256((task["id"]+task["lease"]).encode()).hexdigest()[:14]
-    stable_receipt=hashlib.sha256(task["id"].encode()).hexdigest()
+    receipt_identity=task["id"]+(":repair:"+body["media_repair"] if rendering and body.get("media_repair") else "")
+    stable_receipt=hashlib.sha256(receipt_identity.encode()).hexdigest()
     receipt_path=f"{target_name}manga-studio-vnext/receipts/{stable_receipt}.json"
     lease={"id":task["id"],"lease":task["lease"]}
     def pulse(percent):cloud("/worker/heartbeat",{**lease,"progress":percent})
@@ -256,7 +257,12 @@ def process(task,cloud,render_slot=0):
                     stop_session(25 if rendering else 80)
                 elif started or (problem and 'timed out' in str(problem)):
                     stop_session(45 if started else 25)
-            if review:return "review",{"reason":str(json.loads(review))[:240]},0
+            if review:
+                detail=json.loads(review)
+                if isinstance(detail,dict) and isinstance(detail.get('missing_task'),str) and re.fullmatch(r'[a-f0-9]{64}',detail.get('missing_sha256','')):
+                    return "review",{"reason":str(detail.get('reason','Missing media input'))[:240],
+                                     "missing_task":detail['missing_task'],"missing_sha256":detail['missing_sha256']},0
+                return "review",{"reason":str(detail)[:240]},0
             if drive_retry:return "deferred",{"reason":"Temporary Drive transfer failure during Colab rendering."},300
             if storage_hold:return "deferred",{"reason":"Registered output Drives are full or unavailable."},3600
             profiles=body.get("upscale_profiles" if stage=="colab_upscale" else "download_profiles",[])

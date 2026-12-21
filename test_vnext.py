@@ -726,6 +726,40 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM control WHERE name='project:new'").fetchone()[0],"paused")
         self.assertNotEqual(upscale_id(["a"*64],2,None),upscale_id(["a"*64],2,ANIME_UPSCALE))
 
+    def test_missing_media_lookup_tries_registered_storage_and_reuses_hash_verified_clip(self):
+        from unittest.mock import patch
+        from cloud_media import Archive, MediaNotFound, checksum
+        import os
+        video=self.root/'original.mp4';video.write_bytes(b'verified clip')
+        digest=checksum(video);receipt={'id':'render-a','object':f'renders/{digest[:2]}/{digest}.mp4',
+                                      'sha256':digest,'storage_slot':2,'bytes':video.stat().st_size}
+        credentials={'MANGA_RCLONE_CONFIG':'source','MANGA_RCLONE_CONFIG_2':'old','MANGA_RCLONE_CONFIG_3':'next',
+                     'MANGA_DRIVE_REMOTE_2':'old:','MANGA_DRIVE_REMOTE_3':'next:'}
+        def transfer(archive,config,args,timeout=600):
+            if archive.dest==2:raise MediaNotFound('Drive could not find the requested object.')
+            if args[0]=='lsjson':return json.dumps({'Size':video.stat().st_size})
+            Path(args[2]).write_bytes(video.read_bytes())
+        with patch.dict(os.environ,credentials,clear=True),patch.object(Archive,'call',transfer),patch('cloud_media.time.sleep'):
+            result=Archive(self.root,2).get_output('renders',receipt,self.root/'recovered.mp4','.mp4')
+        self.assertEqual(checksum(result),digest)
+
+    def test_missing_media_recovery_requeues_only_verified_dependency(self):
+        from cloud_production import recover_known_holds
+        path=self.root/'media-repair.sqlite';digest='a'*64
+        with closing(sqlite3.connect(path)) as db,db:
+            db.executescript((Path(__file__).parent/'cloud'/'schema.sql').read_text(encoding='utf-8'))
+            rows=[('render-a','render_written',{},'done',{'sha256':digest}),
+                  ('part','assemble_written',{},'review',{'reason':'Missing clip','missing_task':'render-a','missing_sha256':digest}),
+                  ('other','render_written',{},'done',{'sha256':'b'*64}),
+                  ('old-part','assemble_written',{},'review',{'reason':'Drive could not find the requested object.'})]
+            db.executemany('INSERT INTO task(id,kind,payload,state,result,updated,due) VALUES(?,?,?,?,?,0,0)',
+                ((key,kind,json.dumps(body),state,json.dumps(result)) for key,kind,body,state,result in rows))
+            db.execute("INSERT INTO dependency VALUES('part','render-a')")
+        self.assertEqual(recover_known_holds(path),3);self.assertEqual(recover_known_holds(path),0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT state,json_extract(payload,'$.media_repair') FROM task WHERE id='render-a'").fetchone(),('queued',digest))
+            self.assertEqual(db.execute("SELECT state FROM task WHERE id='other'").fetchone()[0],'done')
+
     def test_media_moves_to_a_healthy_drive_and_follows_its_receipt(self):
         import os
         from unittest.mock import patch

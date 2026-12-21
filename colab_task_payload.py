@@ -68,7 +68,7 @@ def configure_drives():
  return slot
 
 from asset_ledger import owner
-from cloud_media import Archive, MediaBlocked, StorageHold, DriveTransient
+from cloud_media import Archive, MediaBlocked, StorageHold, DriveTransient, MissingMediaInput
 
 owner.set(job["task"])
 slot=configure_drives()
@@ -98,6 +98,9 @@ if rendering:
   sys.exit(0)
  except DriveTransient:
   print("STUDIO_DRIVE_RETRY",flush=True)
+  sys.exit(0)
+ except MissingMediaInput as error:
+  print("STUDIO_RENDER_HOLD "+json.dumps({"reason":str(error),"missing_task":error.task_id,"missing_sha256":error.digest}),flush=True)
   sys.exit(0)
  except MediaBlocked as error:
   print("STUDIO_RENDER_HOLD "+json.dumps(str(error)),flush=True)
