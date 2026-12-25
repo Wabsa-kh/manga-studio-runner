@@ -49,6 +49,7 @@ jobs:
           STUDIO_PROBE: ${{ inputs.check_resources && matrix.slot == 1 }}
           STUDIO_SLOT: ${{ matrix.slot }}
           MODEL_CREDENTIALS_JSON: ${{ secrets.MODEL_CREDENTIALS_JSON }}
+          MANHWA_GOOGLE_RESERVATION: ${{ secrets.MANHWA_GOOGLE_RESERVATION }}
           MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
           MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}
           MANGA_RCLONE_CONFIG_3: ${{ secrets.MANGA_RCLONE_CONFIG_3 }}

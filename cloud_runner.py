@@ -479,7 +479,9 @@ def finish_task(payload):
 
 
 def main():
+    from google_allocation import reserve_for_manhwa
     from manga_bot.credentials import load_credentials
+    reserve_for_manhwa()
     raw=json.loads(os.environ.get("MODEL_CREDENTIALS_JSON","{}")).get("credentials",[])
     if not raw:raise ValueError("No configured credentials.")
     groq=[{**row,"quota_group":"global"} for row in raw if row.get("provider")=="groq" and row.get("enabled",True)]

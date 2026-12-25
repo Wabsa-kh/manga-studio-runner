@@ -793,4 +793,7 @@ if __name__ == "__main__":
     if args.minutes!=8 and not 20<=args.minutes<=300:
         parser.error("--minutes must be 20 to 300, or 8 for verification")
     if args.seed:seed(*args.seed)
-    else:hosted(args.minutes)
+    else:
+        from google_allocation import reserve_for_manhwa
+        reserve_for_manhwa()
+        hosted(args.minutes)

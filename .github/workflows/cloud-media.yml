@@ -44,6 +44,7 @@ jobs:
           STUDIO_ACTIVE_MINUTES: 270
           STUDIO_KINDS: render_legacy,assemble_legacy,render_written,assemble_written
           MODEL_CREDENTIALS_JSON: ${{ secrets.MODEL_CREDENTIALS_JSON }}
+          MANHWA_GOOGLE_RESERVATION: ${{ secrets.MANHWA_GOOGLE_RESERVATION }}
           MANGA_RCLONE_CONFIG: ${{ secrets.MANGA_RCLONE_CONFIG }}
           MANGA_RCLONE_CONFIG_2: ${{ secrets.MANGA_RCLONE_CONFIG_2 }}
           MANGA_RCLONE_CONFIG_3: ${{ secrets.MANGA_RCLONE_CONFIG_3 }}
